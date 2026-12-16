@@ -17,7 +17,7 @@
         <key>CFBundleURLSchemes</key><array><string>tuyingtrail</string></array>
     </dict></array>
     <key>LSRequiresIPhoneOS</key><true/>
-    <key>NSLocationWhenInUseUsageDescription</key><string>在你开始行程后记录路线、速度和海拔，锁屏时继续记录，暂停或结束后停止定位。</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>待命时获取精确位置，若开启 GPS 推送，会发送给已连接的相机。行程开始后记录轨迹，锁屏时继续，暂停或结束后停止定位。</string>
     <key>NSLocalNetworkUsageDescription</key><string>连接你配置的途影服务器查询高德地点，并在你确认后上传行程。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
@@ -28,7 +28,7 @@
             <dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>
         </dict>
     </dict>
-    <key>NSBluetoothAlwaysUsageDescription</key><string>用于连接你的 Action 5 Pro，接收录像状态并联动行程记录。</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>用于连接你的 Action 5 Pro，接收录像状态并联动行程记录，开启 GPS 推送后向相机发送定位数据。</string>
     <key>UIBackgroundModes</key><array><string>location</string><string>bluetooth-central</string></array>
     <key>UILaunchScreen</key><dict/>
     <key>UIApplicationSceneManifest</key><dict>

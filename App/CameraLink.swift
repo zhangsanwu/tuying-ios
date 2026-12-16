@@ -22,6 +22,96 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var lost = false
     private var scanning = false
     private var seq: UInt16 = 1
+    // Sharing is opt-in for the current connection, including automatic reconnects.
+    @Published private(set) var gpsSharing = false
+    @Published private(set) var gpsStatus = ""
+    @Published private(set) var gpsCount = 0
+    private var stream = CameraGPS()
+    private var sending: Task<Void,Never>?
+    private var submitted = 0
+    private var pendingWrites = 0
+    private var rejected = false
+    private var lastDisplay = Date.distantPast
+
+    func shareGPS(_ enabled: Bool) {
+        gpsSharing = enabled
+        rejected = false
+        refreshGPS()
+    }
+
+    func suspendGPS() {
+        sending?.cancel()
+        sending = nil
+        stream.stop()
+        gpsCount = submitted
+        if gpsSharing { gpsStatus = "定位已暂停" }
+    }
+
+    func refreshGPS() {
+        suspendGPS()
+        guard gpsSharing else { gpsStatus = ""; return }
+        guard ready, verified else { gpsStatus = "等待相机重连"; return }
+        guard let owner, owner.linked else { gpsStatus = "待命后开始推送"; return }
+        guard !owner.requesting, !owner.denied, owner.active || owner.standby != nil else {
+            gpsStatus = "定位未开启或已暂停"
+            return
+        }
+        if rejected { gpsStatus = "相机拒绝 GPS 数据，关闭后可重试"; return }
+        stream.start(at: Date())
+        gpsStatus = "等待有效定位"
+        sending = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.pushGPS()
+                // Never replay missed ticks after the phone resumes.
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+        }
+    }
+
+    func observe(_ fix: Fix, verticalAccuracy: Double, speedAccuracy: Double, now: Date) {
+        guard sending != nil else { return }
+        stream.offer(fix, verticalAccuracy: verticalAccuracy, speedAccuracy: speedAccuracy, now: now)
+    }
+
+    private func pushGPS() {
+        guard gpsSharing, ready, verified, let peer, let writer, peer.state == .connected,
+              let owner, owner.linked, !owner.denied, !owner.requesting,
+              owner.standby != nil || owner.active else { return }
+        let now = Date()
+        var status = ""
+        defer {
+            if gpsStatus != status || now.timeIntervalSince(lastDisplay) >= 1 {
+                lastDisplay = now
+                gpsStatus = status
+                gpsCount = submitted
+            }
+        }
+        guard let packet = stream.packet(at: now, sequence: seq &+ 1) else {
+            status = "等待新定位 · 精度需在 30 米内"
+            return
+        }
+        let mode: CBCharacteristicWriteType = writer.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+        guard packet.count <= peer.maximumWriteValueLength(for: mode) else {
+            status = "蓝牙单包长度不足，GPX 记录不受影响"
+            return
+        }
+        guard mode == .withoutResponse ? peer.canSendWriteWithoutResponse : pendingWrites == 0 else {
+            status = "蓝牙繁忙，跳过本次推送"
+            return
+        }
+        seq &+= 1
+        if mode == .withResponse { pendingWrites += 1 }
+        peer.writeValue(packet, for: writer, type: mode)
+        submitted += 1
+        status = "正在推送 GPS"
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral === peer, characteristic === writer else { return }
+        pendingWrites = max(0, pendingWrites - 1)
+        if error != nil && gpsSharing && ready { gpsStatus = "蓝牙写入失败，正在重试" }
+    }
+
     private let service = CBUUID(string: "FFF0")
     private let notify = CBUUID(string: "FFF4")
     private let write = CBUUID(string: "FFF5")
@@ -147,6 +237,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         let packet = OsmoFrame(group:group,command:command,type:type,sequence:ack ?? seq,body:body).encode()
         let mode: CBCharacteristicWriteType = writer.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
         guard packet.count <= peer.maximumWriteValueLength(for:mode) else { close("蓝牙数据长度不足，请重新连接相机"); return }
+        if mode == .withResponse { pendingWrites += 1 }
         peer.writeValue(packet,for:writer,type:mode)
     }
 
@@ -164,6 +255,13 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 send(29,5,0,[3,20,0,0,0,0])
                 continue
             }
+            if verified, frame.group == 0, frame.command == 0x17, frame.reply {
+                if gpsSharing, let code = frame.body.first, code != 0 {
+                    rejected = true
+                    refreshGPS()
+                }
+                continue
+            }
             guard verified, frame.group == 29, frame.command == 2, !frame.reply, frame.body.count>=7 else { continue }
             timeout(12)
             if !ready {
@@ -173,6 +271,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 if lost { owner?.cameraEvent(CameraEvent(kind:.restored,date:Date())) }
                 lost = false
                 status = "Action 5 Pro 已连接"
+                rejected = false
+                refreshGPS()
             }
             if let event = detector.update(frame.body,now:Date()) {
                 recording = detector.recording
@@ -197,6 +297,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         verified = false
         writer = nil
         decoder = OsmoDecoder()
+        pendingWrites = 0
+        refreshGPS()
         detector.disconnected()
         guard owner?.linked == true else { close("已断开，请重新连接"); return }
         lost = true
@@ -226,6 +328,9 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         writer = nil
         detector = RecordingDetector()
         decoder = OsmoDecoder()
+        pendingWrites = 0
+        submitted = 0
+        shareGPS(false)
         status = text
         owner?.cameraUnavailable()
     }
@@ -274,6 +379,21 @@ struct CameraPanel: View {
                         }
                     }
                 } header: { Text("DJI Action 5 Pro · 实验功能") }
+                if camera.ready || recorder.linked {
+                    Section {
+                        Toggle("向相机推送 GPS", isOn: Binding(
+                            get: { camera.gpsSharing }, set: { camera.shareGPS($0) }))
+                            .tint(.lime)
+                        if camera.gpsSharing {
+                            Label(camera.gpsStatus, systemImage: "location.fill")
+                                .font(.subheadline)
+                            Text("已提交蓝牙写入 \(camera.gpsCount) 次 · 相机是否保存需检查原片")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } footer: {
+                        Text("仅本次联动。待命起向相机发送精确位置、时间、速度和海拔，停录后行程仍在记录时继续发送。暂停行程或关闭开关即停发。原片可能包含位置，分享前请注意。手机仍独立保存 GPX。")
+                    }
+                }
                 Section {
                     Text("连接后进入待命，再按相机录像键。待命时持续定位，会增加耗电。确认录像后才开始保存轨迹。")
                     Text("停录、自动分段或蓝牙断开后，行程会继续。抵达后请手动暂停并结束。请勿强制关闭 App。")

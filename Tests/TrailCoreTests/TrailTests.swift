@@ -8,6 +8,78 @@ final class TrailTests: XCTestCase {
         Fix(lat: 0, lon: lon, date: t.addingTimeInterval(offset), accuracy: 5, altitude: height, speed: 10)
     }
 
+    func testGPSWireFormatAndChinaRollover() throws {
+        var feed = CameraGPS()
+        feed.start(at: t)
+        let p = Fix(lat: 2.5, lon: -1.25, date: t, accuracy: 5,
+                    altitude: -4.5, speed: 10, course: 0)
+        feed.offer(p, verticalAccuracy: 1.25, speedAccuracy: 0.25, now: t)
+        // Synthetic vector computed independently, including the two CRCs.
+        let expected = Data([
+            170, 66, 0, 0, 0, 0, 0, 0, 3, 0, 210, 221, 0, 23, 203, 179, 52, 1, 136, 239,
+            0, 0, 224, 67, 65, 255, 64, 120, 125, 1, 108, 238, 255, 255, 0, 0, 122, 68,
+            0, 0, 0, 0, 0, 0, 0, 0, 226, 4, 0, 0, 136, 19, 0, 0, 25, 0, 0, 0, 0, 0, 0, 0,
+            128, 151, 65, 25
+        ])
+        XCTAssertEqual(feed.packet(at: t, sequence: 3), expected)
+        var decoder = OsmoDecoder()
+        let frame = try XCTUnwrap(decoder.feed(expected).first)
+        XCTAssertEqual(frame.command, 0x17)
+        XCTAssertEqual(frame.body.count, 48)
+        XCTAssertEqual(frame.type, 0)
+    }
+
+    func testGPSFreshnessPauseAndReconnection() throws {
+        var feed = CameraGPS()
+        let p = fix(0,0)
+        feed.offer(p, verticalAccuracy: -1, speedAccuracy: -1, now: t)
+        XCTAssertNil(feed.packet(at:t, sequence:0))
+        feed.start(at:t)
+        let poor = Fix(lat:0,lon:0,date:t,accuracy:45)
+        feed.offer(poor, verticalAccuracy:0, speedAccuracy:0, now:t)
+        XCTAssertNil(feed.packet(at:t, sequence:0))
+        feed.offer(p, verticalAccuracy: -1, speedAccuracy: -1, now: t)
+        let first = try XCTUnwrap(feed.packet(at:t, sequence:1))
+        XCTAssertEqual(Array(first[46..<50]),[255,255,255,255])
+        XCTAssertEqual(Array(first[54..<58]),[255,255,255,255])
+        XCTAssertEqual(Array(first[58..<62]),[0,0,0,0])
+        feed.offer(fix(1,1), verticalAccuracy:1, speedAccuracy:1, now:t.addingTimeInterval(1))
+        XCTAssertEqual(first, feed.packet(at:t.addingTimeInterval(1),sequence:1))
+        XCTAssertNil(feed.packet(at:t.addingTimeInterval(2.5),sequence:2))
+        feed.stop()
+        XCTAssertNil(feed.packet(at:t,sequence:3))
+        let resumed = t.addingTimeInterval(2)
+        feed.start(at:resumed)
+        feed.offer(p, verticalAccuracy:1, speedAccuracy:1, now:resumed)
+        XCTAssertNil(feed.packet(at:resumed,sequence:4))
+        var moving = fix(2,0)
+        moving.course = 90
+        feed.offer(moving, verticalAccuracy:1, speedAccuracy:1, now:resumed)
+        let east = try XCTUnwrap(feed.packet(at:resumed,sequence:5))
+        XCTAssertEqual(Array(east[38..<42]),[0,0,122,68])
+    }
+
+    func testRepeatedTransmissionsPreserveGPX() throws {
+        var feed = CameraGPS()
+        feed.start(at:t)
+        var trip = Trip(id: UUID())
+        trip.apply(.begin(t))
+        for i in 0...2 {
+            let p = fix(Double(i),Double(i)*0.0001,4)
+            trip.apply(.sample(p))
+            feed.offer(p,verticalAccuracy:2,speedAccuracy:1,now:p.date)
+            for tick in 0..<10 {
+                let instant = p.date.addingTimeInterval(Double(tick)/10)
+                XCTAssertNotNil(feed.packet(at:instant,sequence:UInt16(tick)))
+            }
+        }
+        feed.stop()
+        trip.apply(.sample(fix(3,0.0003)))
+        let xml = String(decoding:try GPX.encode(trip)[0],as:UTF8.self)
+        XCTAssertEqual(xml.components(separatedBy:"<trkpt ").count-1,4)
+        XCTAssertTrue(xml.contains("2023-11-14T22:13:23.000Z"))
+    }
+
     func testOsmoFrame() {
         let bytes = Data([0xAA,0x1B,0,1,0,0,0,0,5,0,0x57,0xEE,0x1D,4,0,0,0x33,0xFF,10,1,0x47,0x39,0x36,0xF4,0xFA,0xE1,0xD0])
         var parser = OsmoDecoder()

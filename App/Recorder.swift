@@ -185,6 +185,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     private func stopGPS() {
+        if linked { camera.suspendGPS() }
         gps.stopUpdatingLocation()
         gps.allowsBackgroundLocationUpdates = false
         latest = nil
@@ -245,6 +246,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 gps.showsBackgroundLocationIndicator = true
                 gps.allowsBackgroundLocationUpdates = true
                 gps.startUpdatingLocation()
+                if linked { camera.refreshGPS() }
                 recenter += 1
                 live.refresh(self, start: true)
             } catch { fail(error) }
@@ -313,6 +315,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { checkPermission() }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        if linked && (error as? CLError)?.code == .locationUnknown { camera.refreshGPS() }
         if standby != nil {
             if (error as? CLError)?.code != .locationUnknown {
                 camera.close()
@@ -331,7 +334,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard active, let storage else { return }
+        guard active || standby != nil, !requesting, !denied, let storage else { return }
         let now = Date()
         do {
             for location in locations {
@@ -341,6 +344,12 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                               altitude: location.verticalAccuracy >= 0 ? location.altitude : nil,
                               speed: location.speed >= 0 ? location.speed : nil,
                               course: location.course >= 0 ? location.course : nil)
+                if linked {
+                    camera.observe(raw, verticalAccuracy: location.verticalAccuracy,
+                                   speedAccuracy: location.speedAccuracy, now: now)
+                }
+                // Warm-up fixes and repeated BLE packets never enter the journal.
+                guard active else { continue }
                 guard let p = trip?.accept(raw, received: now) else {
                     if let p = trip?.displayFix(raw, received: now, previous: latest) {
                         latest = p
@@ -350,7 +359,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 try storage.append(.sample(p), to: &trip!)
                 latest = p
             }
-            live.refresh(self, sample: true)
+            if active { live.refresh(self, sample: true) }
         } catch { fail(error) }
     }
 
