@@ -48,7 +48,7 @@ jobs:
           test -f "$app/AMap.bundle/bundleVersion.txt"
           strings "$app/Tuying" > "$RUNNER_TEMP/tuying-symbols"
           grep -Fq MAMapView "$RUNNER_TEMP/tuying-symbols"
-          xcrun lipo -verify_arch arm64 "$app/Tuying"
+          xcrun lipo "$app/Tuying" -verify_arch arm64
           test "$(plutil -extract UIBackgroundModes.0 raw "$app/Info.plist")" = location
           test -f "$app/PrivacyInfo.xcprivacy"
           test ! -e "$app/embedded.mobileprovision"

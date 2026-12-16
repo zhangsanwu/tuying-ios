@@ -11,7 +11,7 @@ fetch() {
     "https://a.amap.com/lbs/static/zip/$file" -o "$stage/$file"
   echo "$sha  $stage/$file" | shasum -a 256 -c -
   ditto -x -k "$stage/$file" "$stage"
-  xcrun lipo -verify_arch arm64 "$stage/$fw.framework/$fw"
+  xcrun lipo "$stage/$fw.framework/$fw" -verify_arch arm64
   ditto "$stage/$fw.framework" "Vendor/$fw.framework"
 }
 fetch AMap_iOS_Foundation_NO_IDFA_Lib_V1.9.5.zip 6800a9d47225e3be49fcc2efec7f343acd529fa10a4a05945d04ca3638dd5835 AMapFoundationKit
