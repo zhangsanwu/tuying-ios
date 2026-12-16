@@ -35,3 +35,69 @@ enum SyncAddress {
         return parts.url?.absoluteString
     }
 }
+
+struct TripTransfer: Codable, Equatable {
+    let id: UUID
+    let server: String
+}
+
+struct TripOutbox: Codable {
+    var confirmed: String?
+    var waiting: [TripTransfer] = []
+    var delivered: [TripTransfer] = []
+
+    mutating func enqueue(_ id: UUID, to server: String) {
+        guard confirmed == server else { return }
+        let item = TripTransfer(id: id, server: server)
+        if !waiting.contains(item) && !delivered.contains(item) { waiting.append(item) }
+    }
+
+    mutating func finish(_ item: TripTransfer) {
+        guard waiting.contains(item) else { return }
+        waiting.removeAll { $0 == item }
+        delivered.append(item)
+    }
+
+    mutating func remove(_ id: UUID) {
+        waiting.removeAll { $0.id == id }
+        delivered.removeAll { $0.id == id }
+    }
+}
+
+enum TripUploader {
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    static func request(_ item: TripTransfer) throws -> URLRequest {
+        guard let address = SyncAddress.normalized(item.server), let url = URL(string: address) else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url.appendingPathComponent("api/trips/import"), timeoutInterval: 60)
+        request.httpMethod = "POST"
+        request.setValue("application/gpx+xml", forHTTPHeaderField: "Content-Type")
+        request.setValue("ios", forHTTPHeaderField: "X-Tuying-Source")
+        return request
+    }
+
+    static func send(_ item: TripTransfer, storage: Journal) async throws {
+        struct Receipt: Decodable { let id: Int }
+        let request = try request(item)
+        let trip = try storage.read(item.id)
+        let files = try GPX.encode(trip, places: storage.places(item.id))
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        for data in files {
+            try Task.checkCancellation()
+            let (body, response) = try await session.upload(for: request, from: data)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let receipt = try? JSONDecoder().decode(Receipt.self, from: body), receipt.id > 0
+            else { throw URLError(.badServerResponse) }
+        }
+    }
+}

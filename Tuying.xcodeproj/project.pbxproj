@@ -323,14 +323,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				SWIFT_OBJC_BRIDGING_HEADER = App/TrailMap.h;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(inherited) $(PROJECT_DIR)/Vendor";
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(inherited) -ObjC -framework MAMapKit -framework AMapFoundationKit -framework QuartzCore -framework CoreLocation -framework SystemConfiguration -framework CoreTelephony -framework Security -framework OpenGLES -framework CoreText -framework CoreGraphics -framework GLKit -framework Metal -framework MetalKit -framework CoreMotion -framework Accelerate -framework ImageIO -framework AVFoundation -lz -lc++ -lsqlite3";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tuying.trail;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -344,14 +344,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				SWIFT_OBJC_BRIDGING_HEADER = App/TrailMap.h;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(inherited) $(PROJECT_DIR)/Vendor";
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(inherited) -ObjC -framework MAMapKit -framework AMapFoundationKit -framework QuartzCore -framework CoreLocation -framework SystemConfiguration -framework CoreTelephony -framework Security -framework OpenGLES -framework CoreText -framework CoreGraphics -framework GLKit -framework Metal -framework MetalKit -framework CoreMotion -framework Accelerate -framework ImageIO -framework AVFoundation -lz -lc++ -lsqlite3";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tuying.trail;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

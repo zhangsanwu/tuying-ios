@@ -19,6 +19,7 @@ struct TuyingApp: App {
     @StateObject private var maps = MapSettings()
     @StateObject private var recorder = Recorder()
     @Environment(\.scenePhase) private var phase
+    @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
 
     var body: some Scene {
         WindowGroup {
@@ -34,7 +35,14 @@ struct TuyingApp: App {
             .environmentObject(maps)
             .sheet(isPresented: $maps.showSetup) { MapSetup().environmentObject(maps) }
             .onChange(of: phase) { _, newPhase in
-                if newPhase == .active { recorder.checkPermission() }
+                if newPhase == .active { recorder.checkPermission(); recorder.sendWaiting() }
+            }
+            .onChange(of: server) { _, _ in recorder.confirmServer(nil) }
+            .task {
+                while !Task.isCancelled {
+                    recorder.sendWaiting()
+                    do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                }
             }
             .alert("途影轨迹", isPresented: Binding(get: { recorder.message != nil }, set: { if !$0 { recorder.message = nil } })) {
                 Button("知道了") { recorder.message = nil }

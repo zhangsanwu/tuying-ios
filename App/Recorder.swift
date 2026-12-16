@@ -37,6 +37,54 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         namedTrips[id] = places.empty ? nil : places
     }
     @Published var recenter = 0
+    @Published private(set) var outbox: TripOutbox = {
+        let data = UserDefaults.standard.data(forKey: "trips.outbox") ?? Data()
+        return (try? JSONDecoder().decode(TripOutbox.self, from: data)) ?? TripOutbox()
+    }() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(outbox), forKey: "trips.outbox") }
+    }
+    @Published private(set) var sending: UUID?
+    @Published private(set) var syncMessage = ""
+    private var upload: Task<Void, Never>?
+    private var server: String { UserDefaults.standard.string(forKey: SyncAddress.key) ?? SyncAddress.defaultValue }
+
+    func confirmServer(_ address: String?) {
+        upload?.cancel()
+        outbox.confirmed = address
+        syncMessage = ""
+        sendWaiting()
+    }
+
+    func queue(_ item: Summary) {
+        guard item.meters >= 0.02 else { return }
+        outbox.enqueue(item.id, to: server)
+        sendWaiting()
+    }
+
+    func sendWaiting() {
+        guard upload == nil, let storage, let address = outbox.confirmed, address == server,
+              UIApplication.shared.applicationState == .active else { return }
+        let batch = outbox.waiting.filter { $0.server == address }
+        guard !batch.isEmpty else { return }
+        upload = Task {
+            defer { sending = nil; upload = nil }
+            var failed = false
+            for item in batch {
+                guard !Task.isCancelled, outbox.confirmed == server, address == server else { return }
+                guard outbox.waiting.contains(item) else { continue }
+                sending = item.id
+                do {
+                    try await TripUploader.send(item, storage: storage)
+                    outbox.finish(item)
+                } catch {
+                    if Task.isCancelled { return }
+                    failed = true
+                }
+            }
+            syncMessage = failed ? "传输未完成，请检查 VPN 和服务器，将自动重试。" : "已传到行程管理，本机保留原轨迹。"
+        }
+    }
+
     var active: Bool { trip?.active == true && !blocked }
 
     override init() {
@@ -150,7 +198,9 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             try storage.append(.end(Date()), to: &trip!)
             if let completed = trip {
                 try? storage.cache(completed)
-                history.insert(completed.summary, at: 0)
+                let summary = completed.summary
+                history.insert(summary, at: 0)
+                queue(summary)
             }
             trip = nil
             tab = 1
@@ -205,8 +255,10 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func remove(_ item: Summary) {
         guard let storage, !preparing else { return }
+        if sending == item.id { message = "请等待该行程传输完成。"; return }
         do {
             try storage.remove(item.id)
+            outbox.remove(item.id)
             namedTrips[item.id] = nil
             history.removeAll { $0.id == item.id }
         } catch { message = error.localizedDescription }

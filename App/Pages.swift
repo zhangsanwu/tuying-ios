@@ -67,6 +67,11 @@ struct HistoryPage: View {
                 Spacer()
                 Menu {
                     Button("查看行程与编辑起终点", systemImage: "pencil") { details = item.id }
+                    if let address = r.outbox.confirmed {
+                        let sent = r.outbox.delivered.contains(TripTransfer(id: item.id, server: address))
+                        Button(sent ? "已传至途影" : "传至途影", systemImage: "icloud.and.arrow.up") { r.queue(item) }
+                            .disabled(sent || item.meters < 0.02 || r.sending == item.id)
+                    }
                     Button("导出完整 GPX", systemImage: "square.and.arrow.up") { r.export(item) }.disabled(item.meters < 0.02)
                     if item.preview.count > 1 {
                         Button("按有效行驶段导出", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { r.export(item, separate: true) }
@@ -148,6 +153,7 @@ private struct TripDetail: View {
 }
 
 struct TransferPage: View {
+    @State private var confirming = false
     @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
     @EnvironmentObject private var r: Recorder
     var body: some View {
@@ -161,9 +167,30 @@ struct TransferPage: View {
                         }
                         Image(systemName: "icloud.and.arrow.up").font(.system(size: 75, weight: .light)).foregroundStyle(Color.lime)
                     }.frame(height: 220)
-                    Text("手动传输").font(.title.bold())
-                    Text("轨迹仅保存在本机。请导出 GPX 后手动导入途影。")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 12) {
+                        let enabled = r.outbox.confirmed == server
+                        let count = r.outbox.waiting.filter { $0.server == server }.count
+                        Toggle("行程结束后自动上传", isOn: Binding(get: { enabled }, set: { on in
+                            if on { confirming = true } else { r.confirmServer(nil) }
+                        })).font(.headline)
+                        Text("仅上传开启后保存的新行程。旧行程可从分享菜单上传。服务器地址变更后需重新确认。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if enabled {
+                            Text(r.sending == nil ? "待上传 \(count) 条" : "正在上传至途影…").foregroundStyle(Color.lime)
+                            if !r.syncMessage.isEmpty { Text(r.syncMessage).font(.footnote) }
+                            if count > 0 {
+                                Button("立即重试") { r.sendWaiting() }.disabled(r.sending != nil)
+                            }
+                            Text("VPN 不通时保留队列。回到前台会重试，前台每分钟再次检查。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }.padding().background(Color.tile, in: RoundedRectangle(cornerRadius: 18))
+                    .alert("确认自动上传到此服务器？", isPresented: $confirming) {
+                        Button("取消", role: .cancel) {}
+                        Button("确认开启") { r.confirmServer(server) }
+                    } message: {
+                        Text("\(server)\n将发送完整 GPX，含位置、时间、地名和标记。免登录网页的访问者均可查看。请只使用自己的可信 VPN 或 HTTPS 地址。")
+                    }
                     VStack(alignment: .leading, spacing: 12) {
                         NavigationLink {
                             AddressEditor(current: server)
@@ -177,6 +204,7 @@ struct TransferPage: View {
                             }
                         }
                     }.padding().background(Color.tile, in: RoundedRectangle(cornerRadius: 18))
+                    Text("手动导出").font(.title3.bold())
                     if let item = r.history.first(where: { $0.meters >= 0.02 }) {
                         Button("导出最近行程 · \(km(item.meters)) km") { r.export(item) }.buttonStyle(ActionStyle())
                     }
@@ -184,7 +212,7 @@ struct TransferPage: View {
                     VStack(alignment: .leading, spacing: 14) {
                         Label("导出 GPX 并存储到「文件」", systemImage: "1.circle")
                         Label("将文件传到打开途影的设备", systemImage: "2.circle")
-                        Label("智能剪辑 → 路线 → 实拍轨迹", systemImage: "3.circle")
+                        Label("行程管理 → 导入 GPX → 用于剪辑", systemImage: "3.circle")
                         Text("途影目前按成片进度展示路线。暂停期间移动过，请按行驶段导出，逐段使用。GPX 含精确位置和时间，请谨慎分享。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding().background(Color.tile, in: RoundedRectangle(cornerRadius: 18))
@@ -235,7 +263,7 @@ struct SettingsPage: View {
                         }
                     }
                 } header: { Text("数据同步") } footer: {
-                    Text("目前仅支持手动导出 GPX。地点联想通过此地址查询，使用内网地址时请连接家庭网络或 VPN。")
+                    Text("请到「同步」页开启自动上传。地点联想通过此地址查询，使用内网地址时请连接家庭网络或 VPN。")
                 }
                 Section("本地存储") {
                     LabeledContent("已保存行程", value: "\(r.history.count) 次")
