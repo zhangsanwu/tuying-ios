@@ -45,7 +45,7 @@
 
 macOS 首次编译前先在仓库根目录运行 `bash prepare-maps.sh`，从高德官网下载固定版本的地图和基础库并校验 SHA-256。请勿把 Vendor 目录、密钥或个人轨迹提交到仓库。然后打开 `Tuying.xcodeproj`，选择共享方案 `Tuying`。核心逻辑也可在项目根目录使用 `swift test` 独立测试。真机链接高德原生库，模拟器只编译系统地图回退路径。
 
-在 GitHub 仓库的 Actions 页面选择 **Tuying iPhone → Run workflow → main**。仅支持手动触发，普通 push 不会构建。工作流依据 [GitHub 的 Xcode 27 镜像清单](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md) 指定 Xcode 27.2。镜像如有调整，请检查 DEVELOPER_DIR。
+在 GitHub 仓库的 Actions 页面选择 **Tuying iPhone → Run workflow → main**。仅支持手动触发，普通 push 不会构建。工作流依据 [GitHub 的 Xcode 27 镜像清单](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md) 指定 Xcode 27.2。若该节点排队较久，可在手动运行时选择 macos-26，使用该镜像默认的 Xcode。
 
 工作流会检查工程、在 macOS 运行 Swift 包测试、分别编译模拟器和 iPhone 真机目标，最后打包未签名的 arm64 应用。不会运行真机测试，也不会自动签名。构建不需要 Apple ID、证书、服务端配置或轨迹文件。
 
