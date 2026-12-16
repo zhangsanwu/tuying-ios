@@ -15,15 +15,24 @@ enum GPX {
                 .replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;")
         }
-        func xml(_ p: Fix, label: String? = nil) -> String {
+        func xml(_ p: Fix, label: String? = nil, marker: Bool = false) -> String {
             let tag = label == nil ? "trkpt" : "wpt"
             let ele = p.altitude.map { "<ele>\(decimal($0))</ele>" } ?? ""
             let name = label.map { "<name>\(escaped($0))</name>" } ?? ""
-            return "<\(tag) lat=\"\(decimal(p.lat))\" lon=\"\(decimal(p.lon))\">\(ele)<time>\(formatter.string(from: p.date))</time>\(name)</\(tag)>\n"
+            var detail = ""
+            if label == nil {
+                var fields = "accuracyM=\"\(decimal(p.accuracy))\""
+                if let s = p.speed, s.isFinite, s >= 0 { fields += " speedMps=\"\(decimal(s))\"" }
+                if let c = p.course, (0..<360).contains(c) { fields += " courseDeg=\"\(decimal(c))\"" }
+                detail = "<extensions><ty:fix \(fields)/></extensions>"
+            } else if marker {
+                detail = "<type>highlight</type>"
+            }
+            return "<\(tag) lat=\"\(decimal(p.lat))\" lon=\"\(decimal(p.lon))\">\(ele)<time>\(formatter.string(from: p.date))</time>\(name)\(detail)</\(tag)>\n"
         }
         let header = """
         <?xml version="1.0" encoding="UTF-8"?>
-        <gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Tuying Trail">
+        <gpx xmlns="http://www.topografix.com/GPX/1/1" xmlns:ty="urn:tuying:trail:1" version="1.1" creator="Tuying Trail">
 
         """
         let open = "<trk><name>\(escaped(places.title))</name><trkseg>\n"
@@ -41,8 +50,13 @@ enum GPX {
             if !places.end.isEmpty, until == trip.lastRecorded?.date {
                 data.append(contentsOf: xml(last[end - 1], label: places.end).utf8)
             }
-            for p in trip.markers where p.date >= from && p.date <= until {
-                data.append(contentsOf: xml(p, label: "精彩标记").utf8)
+            // Assign each tap to one chunk, including taps just after the last accepted fix.
+            let next = end < last.count ? last[end].date :
+                (groups.endIndex < trip.segments.count ? trip.segments[groups.endIndex].first?.date : nil)
+            for (index, p) in trip.markers.enumerated() where p.date >= from {
+                if end < last.count && p.date >= until { continue }
+                if let next, p.date >= next { continue }
+                data.append(contentsOf: xml(p, label: trip.labels[index] ?? "精彩标记", marker: true).utf8)
             }
             data.append(contentsOf: open.utf8)
             outer: for k in groups.indices {

@@ -231,12 +231,22 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         } catch { fail(error) }
     }
 
+    func labelMarker(_ index: Int, name: String) {
+        guard !active, !blocked, let storage, trip?.markers.indices.contains(index) == true else { return }
+        do {
+            try storage.append(.label(index, name), to: &trip!)
+            objectWillChange.send()
+        } catch { fail(error) }
+    }
+
     func mark() {
-        guard active, let storage, let point = latest, Date().timeIntervalSince(point.date) < 10 else {
+        guard active, let storage, var point = latest, Date().timeIntervalSince(point.date) < 10 else {
             message = "请等定位稳定后再标记。"
             return
         }
         do {
+            // Align the highlight to the tap, even if the stationary GPS fix is older.
+            point.date = Date()
             try storage.append(.mark(point), to: &trip!)
             live.refresh(self)
             objectWillChange.send()
@@ -266,7 +276,8 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let raw = Fix(lat: c.latitude, lon: c.longitude, date: location.timestamp,
                               accuracy: location.horizontalAccuracy,
                               altitude: location.verticalAccuracy >= 0 ? location.altitude : nil,
-                              speed: location.speed >= 0 ? location.speed : nil)
+                              speed: location.speed >= 0 ? location.speed : nil,
+                              course: location.course >= 0 ? location.course : nil)
                 guard let p = trip?.accept(raw, received: now) else {
                     if let p = trip?.displayFix(raw, received: now, previous: latest) {
                         latest = p

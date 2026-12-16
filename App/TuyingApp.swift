@@ -88,6 +88,7 @@ struct RecordPage: View {
     @EnvironmentObject private var maps: MapSettings
     @EnvironmentObject private var r: Recorder
     @State private var confirm = false
+    @State private var namingMarks = false
     @State private var editingPlaces = false
     private var places: TripPlaces {
         guard let id = r.trip?.id else { return r.draft }
@@ -151,6 +152,11 @@ struct RecordPage: View {
                     }
                 }
                 if !r.active && !r.blocked {
+                    if let trip = r.trip, !trip.markers.isEmpty {
+                        Button { namingMarks = true } label: {
+                            Label("编辑精彩标记 · \(trip.markers.count)", systemImage: "flag")
+                        }.font(.subheadline)
+                    }
                     Button { editingPlaces = true } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "mappin.and.ellipse")
@@ -190,6 +196,7 @@ struct RecordPage: View {
             .background(LinearGradient(colors: [.tile, .ink], startPoint: .top, endPoint: .bottom))
         }
         .background(Color.ink)
+        .sheet(isPresented: $namingMarks) { MarkerNames() }
         .sheet(isPresented: $editingPlaces) {
             PlaceEditor(tripID: r.trip?.id, current: places)
         }
@@ -204,5 +211,38 @@ struct RecordPage: View {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
             Text(value).font(.system(size: 30, weight: .semibold, design: .rounded)).monospacedDigit().minimumScaleFactor(0.6).lineLimit(1)
         }.frame(maxWidth: .infinity)
+    }
+}
+
+private struct MarkerNames: View {
+    @EnvironmentObject private var recorder: Recorder
+    @Environment(\.dismiss) private var dismiss
+    @State private var names: [Int: String] = [:]
+    var body: some View {
+        NavigationStack {
+            List {
+                if let trip = recorder.trip {
+                    ForEach(trip.markers.indices, id: \.self) { i in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(trip.markers[i].date, style: .time).font(.caption).foregroundStyle(.secondary)
+                            TextField("精彩标记 \(i+1)", text: Binding(
+                                get: { names[i] ?? trip.labels[i] ?? "" },
+                                set: { names[i] = String($0.unicodeScalars.prefix(32)) }))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("精彩标记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        for (index, name) in names { recorder.labelMarker(index, name: name) }
+                        dismiss()
+                    }.disabled(recorder.active)
+                }
+            }
+        }
     }
 }

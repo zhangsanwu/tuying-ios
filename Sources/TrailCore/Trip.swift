@@ -7,6 +7,7 @@ struct Fix: Codable, Equatable {
     let accuracy: Double
     var altitude: Double?
     var speed: Double?
+    var course: Double?
 
     func meters(to b: Fix) -> Double {
         let rad = Double.pi / 180
@@ -22,11 +23,13 @@ struct Fix: Codable, Equatable {
         var result = self
         if let alt = altitude, !alt.isFinite { result.altitude = nil }
         if let s = speed, !s.isFinite || s < 0 { result.speed = nil }
+        if let c = course, !(0..<360).contains(c) { result.course = nil }
         return result
     }
 }
 
 enum Entry: Codable {
+    case label(Int, String)
     case begin(Date), sample(Fix), mark(Fix), pause(Date), resume(Date), end(Date)
 }
 
@@ -49,6 +52,7 @@ struct Trip {
     private(set) var duration: TimeInterval = 0
     private(set) var meters: Double = 0
     private(set) var segments: [[Fix]] = []
+    private(set) var labels: [Int: String] = [:]
     private(set) var markers: [Fix] = []
     private(set) var pointCount = 0
     private var needsSegment = true
@@ -129,6 +133,11 @@ struct Trip {
             segments[i].append(p)
             lastEvent = max(lastEvent, p.date)
             pointCount += 1
+        case .label(let index, let name):
+            if markers.indices.contains(index) {
+                let text = String(TripPlaces.clean(name).unicodeScalars.prefix(32))
+                labels[index] = text.isEmpty ? nil : text
+            }
         case .mark(let p):
             markers.append(p)
         case .resume(let t):

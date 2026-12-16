@@ -131,6 +131,23 @@ final class TrailTests: XCTestCase {
         XCTAssertNil(trip.displayFix(refined, received: now, previous: nil))
     }
 
+    func testTelemetryAndNamedMarkerRecovery() throws {
+        let j = try store()
+        var trip = try j.start(t)
+        var point = fix(1, 0)
+        point.course = 90
+        try j.append(.sample(point), to: &trip)
+        try j.append(.sample(fix(2, 0.0001)), to: &trip)
+        try j.append(.mark(fix(3, 0.0001)), to: &trip)
+        try j.append(.label(0, "桥 & 河"), to: &trip)
+        let restored = try j.read(trip.id)
+        let xml = String(decoding: try GPX.encode(restored)[0], as: UTF8.self)
+        XCTAssertTrue(xml.contains("speedMps=\"10.00000000\""))
+        XCTAssertTrue(xml.contains("accuracyM=\"5.00000000\""))
+        XCTAssertEqual(xml.components(separatedBy: "courseDeg=\"90.00000000\"").count, 2)
+        XCTAssertTrue(xml.contains("<name>桥 &amp; 河</name><type>highlight</type>"))
+    }
+
     func testGPXFormatAndSplitting() throws {
         var trip = Trip(id: UUID())
         trip.apply(.begin(t))
@@ -149,6 +166,7 @@ final class TrailTests: XCTestCase {
         XCTAssertGreaterThan(parts.count, 1)
         XCTAssertTrue(parts.allSatisfy { $0.count <= 900 })
         let joined = parts.map { String(decoding: $0, as: UTF8.self) }.joined()
+        XCTAssertEqual(joined.components(separatedBy: "<type>highlight</type>").count, 2)
         for i in 0..<40 {
             XCTAssertTrue(joined.contains(String(format: "lon=\"%.8f\"", locale: Locale(identifier: "en_US_POSIX"), Double(i)/10_000)))
         }
