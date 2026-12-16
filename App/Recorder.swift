@@ -1,0 +1,215 @@
+import SwiftUI
+import CoreLocation
+import UIKit
+
+struct Export: Identifiable {
+    let id = UUID()
+    let files: [URL]
+    let directory: URL
+}
+
+@MainActor
+final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
+    private let gps = CLLocationManager()
+    private var storage: Journal?
+    private(set) var trip: Trip?
+    @Published private(set) var history: [Summary] = []
+    @Published private(set) var latest: Fix?
+    @Published private(set) var requesting = false
+    @Published private(set) var denied = false
+    @Published private(set) var preparing = false
+    @Published private(set) var blocked = false
+    @Published var message: String?
+    @Published var share: Export?
+    @Published var tab = 0
+    @Published var recenter = 0
+    var active: Bool { trip?.active == true && !blocked }
+
+    override init() {
+        super.init()
+        gps.delegate = self
+        restore()
+    }
+
+    func restore() {
+        do {
+            let base = try FileManager.default.url(for: .applicationSupportDirectory,
+                                                   in: .userDomainMask, appropriateFor: nil, create: true)
+            let journal = try Journal(root: base.appendingPathComponent("Trips", isDirectory: true))
+            let result = try journal.open()
+            storage = journal
+            trip = result.0
+            history = result.1
+            blocked = false
+            if trip != nil { message = "上次行程已恢复并暂停。继续记录会开启新的一段。" }
+        } catch { fail(error) }
+    }
+
+    private func stopGPS() {
+        gps.stopUpdatingLocation()
+        gps.allowsBackgroundLocationUpdates = false
+        latest = nil
+        requesting = false
+    }
+
+    private func fail(_ error: Error) {
+        stopGPS()
+        blocked = true
+        message = "已停止定位。\(error.localizedDescription) 请检查存储后重试恢复。"
+    }
+
+    func request() {
+        guard !active, !blocked, UIApplication.shared.applicationState == .active else { return }
+        requesting = true
+        if gps.authorizationStatus == .notDetermined {
+            gps.requestWhenInUseAuthorization()
+        } else {
+            checkPermission()
+        }
+    }
+
+    func checkPermission() {
+        switch gps.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            denied = gps.accuracyAuthorization != .fullAccuracy
+            if denied {
+                let notify = requesting || active
+                if active { pause() }
+                requesting = false
+                if notify { message = "记录路线需要精确位置，请在系统设置中开启。" }
+                return
+            }
+            guard requesting, UIApplication.shared.applicationState == .active else { return }
+            requesting = false
+            guard let storage, !blocked, !active else { return }
+            do {
+                if trip == nil {
+                    trip = try storage.start(Date())
+                } else {
+                    try storage.append(.resume(Date()), to: &trip!)
+                }
+                let defaults = UserDefaults.standard
+                gps.desiredAccuracy = defaults.bool(forKey: "economy") ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyBest
+                gps.activityType = defaults.bool(forKey: "walking") ? .fitness : .automotiveNavigation
+                gps.distanceFilter = kCLDistanceFilterNone
+                gps.pausesLocationUpdatesAutomatically = false
+                gps.showsBackgroundLocationIndicator = true
+                gps.allowsBackgroundLocationUpdates = true
+                gps.startUpdatingLocation()
+                recenter += 1
+            } catch { fail(error) }
+        case .denied, .restricted:
+            if active { pause() }
+            denied = true
+            if requesting { message = "未获得定位授权。请在系统设置中允许使用期间访问位置，并开启精确位置。" }
+            requesting = false
+        default:
+            if active { pause() }
+        }
+    }
+
+    func pause() {
+        guard active, let storage else { return }
+        stopGPS()
+        do { try storage.append(.pause(Date()), to: &trip!) }
+        catch { fail(error) }
+    }
+
+    func finish() {
+        guard let storage, trip != nil, !blocked else { return }
+        stopGPS()
+        do {
+            try storage.append(.end(Date()), to: &trip!)
+            if let completed = trip {
+                try? storage.cache(completed)
+                history.insert(completed.summary, at: 0)
+            }
+            trip = nil
+            tab = 1
+        } catch { fail(error) }
+    }
+
+    func mark() {
+        guard active, let storage, let point = trip?.last, Date().timeIntervalSince(point.date) < 30 else {
+            message = "请等定位稳定后再标记。"
+            return
+        }
+        do {
+            try storage.append(.mark(point), to: &trip!)
+            objectWillChange.send()
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        } catch { fail(error) }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { checkPermission() }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        guard active else { return }
+        if let reason = error as? CLError, reason.code == .locationUnknown {
+            latest = nil
+            return
+        }
+        pause()
+        message = "定位中断，行程已暂停。\(error.localizedDescription)"
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard active, let storage else { return }
+        let now = Date()
+        do {
+            for location in locations {
+                let c = location.coordinate
+                let raw = Fix(lat: c.latitude, lon: c.longitude, date: location.timestamp,
+                              accuracy: location.horizontalAccuracy,
+                              altitude: location.verticalAccuracy >= 0 ? location.altitude : nil,
+                              speed: location.speed >= 0 ? location.speed : nil)
+                guard let p = trip?.accept(raw, received: now) else {
+                    if let p = raw.cleaned(), let prior = trip?.last, p.date > prior.date,
+                       now.timeIntervalSince(p.date) < 5, p.meters(to: prior) < 8, (p.speed ?? 0) < 0.65 {
+                        latest = p
+                    }
+                    continue
+                }
+                try storage.append(.sample(p), to: &trip!)
+                latest = p
+            }
+        } catch { fail(error) }
+    }
+
+    func remove(_ item: Summary) {
+        guard let storage, !preparing else { return }
+        do {
+            try storage.remove(item.id)
+            history.removeAll { $0.id == item.id }
+        } catch { message = error.localizedDescription }
+    }
+
+    func export(_ item: Summary, separate: Bool = false) {
+        guard let storage, !preparing else { return }
+        preparing = true
+        Task {
+            defer { preparing = false }
+            do {
+                share = try await Task.detached(priority: .userInitiated) {
+                    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    let trip = try storage.read(item.id)
+                    let chunks = try GPX.encode(trip, separate: separate)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    do {
+                        var urls: [URL] = []
+                        for (index, data) in chunks.enumerated() {
+                            let name = "Tuying-\(Int(item.date.timeIntervalSince1970))-\(index+1).gpx"
+                            let file = folder.appendingPathComponent(name)
+                            try data.write(to: file, options: [.atomic, .completeFileProtection])
+                            urls.append(file)
+                        }
+                        return Export(files: urls, directory: folder)
+                    } catch {
+                        try? FileManager.default.removeItem(at: folder)
+                        throw error
+                    }
+                }.value
+            } catch { message = error.localizedDescription }
+        }
+    }
+}

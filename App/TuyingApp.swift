@@ -1,0 +1,154 @@
+import SwiftUI
+import UIKit
+
+extension Color {
+    static let lime = Color(red: 0.83, green: 1, blue: 0.32)
+    static let ink = Color(red: 0.042, green: 0.055, blue: 0.065)
+    static let tile = Color(red: 0.098, green: 0.122, blue: 0.14)
+}
+
+func clock(_ seconds: Double) -> String {
+    let s = Int(max(0, seconds))
+    return String(format: "%02d:%02d:%02d", s/3600, s/60%60, s%60)
+}
+
+func km(_ meters: Double) -> String { String(format: "%.1f", meters / 1000) }
+
+@main
+struct TuyingApp: App {
+    @StateObject private var recorder = Recorder()
+    @Environment(\.scenePhase) private var phase
+
+    var body: some Scene {
+        WindowGroup {
+            TabView(selection: $recorder.tab) {
+                RecordPage().tabItem { Label("记录", systemImage: "location.fill") }.tag(0)
+                HistoryPage().tabItem { Label("行程", systemImage: "map") }.tag(1)
+                TransferPage().tabItem { Label("同步", systemImage: "cloud") }.tag(2)
+                SettingsPage().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
+            }
+            .preferredColorScheme(.dark)
+            .tint(.lime)
+            .environmentObject(recorder)
+            .onChange(of: phase) { _, newPhase in
+                if newPhase == .active { recorder.checkPermission() }
+            }
+            .alert("途影轨迹", isPresented: Binding(get: { recorder.message != nil }, set: { if !$0 { recorder.message = nil } })) {
+                Button("知道了") { recorder.message = nil }
+            } message: { Text(recorder.message ?? "") }
+            .sheet(item: $recorder.share) { item in
+                ShareFiles(export: item).presentationDetents([.medium, .large])
+            }
+            .overlay { if recorder.preparing { ProgressView("正在生成 GPX").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
+        }
+    }
+}
+
+private struct ShareFiles: UIViewControllerRepresentable {
+    let export: Export
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let view = UIActivityViewController(activityItems: export.files, applicationActivities: nil)
+        let folder = export.directory
+        view.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: folder) }
+        return view
+    }
+    func updateUIViewController(_ view: UIActivityViewController, context: Context) {}
+}
+
+struct ActionStyle: ButtonStyle {
+    var bright = true
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.headline).frame(maxWidth: .infinity, minHeight: 54)
+            .foregroundStyle(bright ? Color.black : Color.white)
+            .background(bright ? Color.lime : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
+            .opacity(configuration.isPressed ? 0.68 : 1)
+    }
+}
+
+struct RecordPage: View {
+    @EnvironmentObject private var r: Recorder
+    @State private var confirm = false
+    @Environment(\.openURL) private var openURL
+
+    var status: String {
+        if r.blocked { return "记录已中断" }
+        if r.requesting { return "等待授权" }
+        if r.denied { return "需要精确定位" }
+        if r.active { return r.latest == nil ? "定位中" : "记录中" }
+        return r.trip == nil ? "准备出发" : "已暂停"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TrackMap(paths: r.trip?.preview(maxPoints: 1600) ?? [], marks: r.trip?.markers ?? [],
+                     focus: r.trip?.lastRecorded, reset: r.recenter, interactive: true)
+                .overlay(alignment: .top) {
+                    HStack {
+                        HStack(spacing: 9) {
+                            Circle().fill(Color.lime).frame(width: 10, height: 10).shadow(color: .lime.opacity(0.55), radius: 5)
+                            Text(status).font(.headline).foregroundStyle(Color.lime)
+                        }.padding(.horizontal, 16).frame(height: 46).background(.ultraThinMaterial, in: Capsule())
+                        Spacer()
+                        Button { r.recenter += 1 } label: {
+                            Image(systemName: "location").frame(width: 46, height: 46).background(.regularMaterial, in: Circle())
+                        }.accessibilityLabel("回到当前位置").tint(.white).disabled(r.trip?.lastRecorded == nil)
+                    }.padding()
+                }
+                .ignoresSafeArea(edges: .top)
+            VStack(spacing: 20) {
+                Capsule().fill(.secondary).frame(width: 45, height: 4)
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    let recent = r.latest.flatMap { tick.date.timeIntervalSince($0.date) < 10 ? $0 : nil }
+                    VStack(spacing: 22) {
+                        Text(clock(r.trip?.elapsed(at: tick.date) ?? 0))
+                            .font(.system(size: 49, weight: .bold, design: .rounded)).monospacedDigit()
+                        HStack(spacing: 0) {
+                            metric("里程 km", km(r.trip?.meters ?? 0))
+                            Divider().frame(height: 42)
+                            metric("时速 km/h", recent?.speed.map { String(format: "%.0f", $0 * 3.6) } ?? "—")
+                            Divider().frame(height: 42)
+                            metric("海拔 m", recent?.altitude.map { String(format: "%.0f", $0) } ?? "—")
+                        }
+                    }
+                }
+                if r.blocked {
+                    Button("重试恢复") { r.restore() }.buttonStyle(ActionStyle())
+                } else if r.active {
+                    HStack(spacing: 12) {
+                        Button { r.pause() } label: { Label("暂停", systemImage: "pause.fill") }.buttonStyle(ActionStyle())
+                        Button { r.mark() } label: {
+                            let count = r.trip?.markers.count ?? 0
+                            Label(count == 0 ? "标记" : "标记 \(count)", systemImage: "flag")
+                        }.buttonStyle(ActionStyle(bright: false)).frame(maxWidth: 136)
+                    }
+                } else {
+                    HStack {
+                        Button {
+                            if r.denied, let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                            else { r.request() }
+                        } label: {
+                            Label(r.denied ? "定位设置" : (r.trip == nil ? "开始记录" : "继续记录"), systemImage: "play.fill")
+                        }.buttonStyle(ActionStyle()).disabled(r.requesting)
+                        if r.trip != nil {
+                            Button("结束") { confirm = true }.buttonStyle(ActionStyle(bright: false)).frame(maxWidth: 110)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 22).padding(.top, 12).padding(.bottom, 20)
+            .background(LinearGradient(colors: [.tile, .ink], startPoint: .top, endPoint: .bottom))
+        }
+        .background(Color.ink)
+        .confirmationDialog("结束本次行程并保存？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("结束并保存") { r.finish() }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func metric(_ title: String, _ value: String) -> some View {
+        VStack(spacing: 7) {
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 30, weight: .semibold, design: .rounded)).monospacedDigit().minimumScaleFactor(0.6).lineLimit(1)
+        }.frame(maxWidth: .infinity)
+    }
+}

@@ -1,0 +1,56 @@
+name: Tuying iPhone
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify toolchain and project
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          swift --version
+          plutil -lint App/Info.plist App/PrivacyInfo.xcprivacy Tuying.xcodeproj/project.pbxproj
+          xcodebuild -list -project Tuying.xcodeproj
+      - name: Test recording, recovery and GPX on macOS
+        run: swift test
+      - name: Build for simulator and iPhone
+        run: |
+          set -euo pipefail
+          common=(-project Tuying.xcodeproj -scheme Tuying -derivedDataPath "$RUNNER_TEMP/Tuying" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
+          xcodebuild "${common[@]}" -configuration Debug -destination 'generic/platform=iOS Simulator' build
+          xcodebuild "${common[@]}" -configuration Release -destination 'generic/platform=iOS' build
+      - name: Package unsigned device app
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/Tuying/Build/Products/Release-iphoneos/Tuying.app"
+          test -x "$app/Tuying"
+          xcrun lipo -verify_arch arm64 "$app/Tuying"
+          test "$(plutil -extract UIBackgroundModes.0 raw "$app/Info.plist")" = location
+          test -f "$app/PrivacyInfo.xcprivacy"
+          test ! -e "$app/embedded.mobileprovision"
+          mkdir -p "$RUNNER_TEMP/package/Payload"
+          ditto "$app" "$RUNNER_TEMP/package/Payload/Tuying.app"
+          cd "$RUNNER_TEMP/package"
+          ditto -c -k --keepParent Payload "$GITHUB_WORKSPACE/Tuying-unsigned.ipa"
+          cd "$GITHUB_WORKSPACE"
+          unzip -tq Tuying-unsigned.ipa
+          shasum -a 256 Tuying-unsigned.ipa > SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tuying-unsigned-iphone
+          path: |
+            Tuying-unsigned.ipa
+            SHA256.txt
+          if-no-files-found: error
+          retention-days: 7

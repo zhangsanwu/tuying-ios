@@ -1,0 +1,100 @@
+import Foundation
+import XCTest
+@testable import TrailCore
+
+final class TrailTests: XCTestCase {
+    private let t = Date(timeIntervalSince1970: 1_700_000_000)
+    private func fix(_ offset: Double, _ lon: Double, _ height: Double? = nil) -> Fix {
+        Fix(lat: 0, lon: lon, date: t.addingTimeInterval(offset), accuracy: 5, altitude: height, speed: 10)
+    }
+
+    private func store() throws -> Journal {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return try Journal(root: url)
+    }
+
+    func testPauseDoesNotAddGapOrTime() throws {
+        let j = try store()
+        var trip = try j.start(t)
+        try j.append(.sample(fix(0, 0)), to: &trip)
+        try j.append(.sample(fix(1, 0.0001)), to: &trip)
+        try j.append(.pause(t.addingTimeInterval(2)), to: &trip)
+        XCTAssertNil(trip.accept(fix(3, 0.0002), received: t.addingTimeInterval(3)))
+        try j.append(.resume(t.addingTimeInterval(62)), to: &trip)
+        try j.append(.sample(fix(63, 1)), to: &trip)
+        try j.append(.sample(fix(64, 1.0001)), to: &trip)
+        try j.append(.end(t.addingTimeInterval(65)), to: &trip)
+        XCTAssertEqual(trip.meters, 22.24, accuracy: 0.1)
+        XCTAssertEqual(trip.duration, 5)
+        let (pending, history) = try j.open()
+        XCTAssertNil(pending)
+        XCTAssertEqual(history.first?.count, 4)
+        XCTAssertEqual(try GPX.encode(trip, separate: true).count, 2)
+        let xml = String(decoding: try GPX.encode(trip)[0], as: UTF8.self)
+        XCTAssertEqual(xml.components(separatedBy: "<trkseg>").count, 3)
+        try j.remove(trip.id)
+        XCTAssertTrue(try j.open().1.isEmpty)
+    }
+
+    func testInterruptedLastWriteAndRecovery() throws {
+        let j = try store()
+        var trip = try j.start(t)
+        try j.append(.sample(fix(1, 0)), to: &trip)
+        let file = try FileHandle(forWritingTo: j.url(trip.id))
+        try file.seekToEnd()
+        try file.write(contentsOf: Data("{unfinished".utf8))
+        try file.close()
+        var restored = try XCTUnwrap(j.open().0)
+        XCTAssertFalse(restored.active)
+        XCTAssertEqual(restored.duration, 1)
+        try j.append(.resume(t.addingTimeInterval(60)), to: &restored)
+        try j.append(.sample(fix(62, 1)), to: &restored)
+        XCTAssertEqual(try j.open().0?.duration, 3)
+        XCTAssertEqual(restored.meters, 0)
+        XCTAssertThrowsError(try GPX.encode(restored))
+    }
+
+    func testRejectDriftJumpsAndStaleCoordinates() {
+        var trip = Trip(id: UUID())
+        trip.apply(.begin(t))
+        trip.apply(.sample(fix(0, 0)))
+        let now = t.addingTimeInterval(2)
+        XCTAssertNil(trip.accept(fix(-1, 0), received: now))
+        XCTAssertNil(trip.accept(fix(0.5, 0), received: now))
+        XCTAssertNil(trip.accept(fix(1, 1), received: now))
+        XCTAssertNil(trip.accept(fix(1, 181), received: now))
+        XCTAssertNil(trip.accept(fix(1, 0.0001), received: now.addingTimeInterval(125)))
+        var stationary = fix(1, 0.000001)
+        stationary.speed = 0
+        XCTAssertNil(trip.accept(stationary, received: now))
+        XCTAssertNotNil(trip.accept(fix(1, 0.0001), received: now))
+        trip.apply(.sample(fix(35, 0.2)))
+        XCTAssertEqual(trip.segments.count, 2)
+        XCTAssertEqual(trip.meters, 0)
+    }
+
+    func testGPXFormatAndSplitting() throws {
+        var trip = Trip(id: UUID())
+        trip.apply(.begin(t))
+        for i in 0..<40 {
+            let point = fix(Double(i), Double(i) / 10_000, i == 0 ? -3.5 : nil)
+            trip.apply(.sample(point))
+            if i == 3 { trip.apply(.mark(point)) }
+        }
+        let full = String(decoding: try GPX.encode(trip)[0], as: UTF8.self)
+        XCTAssertTrue(full.contains("2023-11-14T22:13:20.000Z"))
+        XCTAssertTrue(full.contains("<ele>-3.50000000</ele>"))
+        XCTAssertEqual(full.components(separatedBy: "<ele>").count, 2)
+        XCTAssertEqual(full.components(separatedBy: "<trkpt ").count, 41)
+        XCTAssertTrue(full.contains("<wpt "))
+        let parts = try GPX.encode(trip, limit: 900)
+        XCTAssertGreaterThan(parts.count, 1)
+        XCTAssertTrue(parts.allSatisfy { $0.count <= 900 })
+        let joined = parts.map { String(decoding: $0, as: UTF8.self) }.joined()
+        for i in 0..<40 {
+            XCTAssertTrue(joined.contains(String(format: "lon=\"%.8f\"", locale: Locale(identifier: "en_US_POSIX"), Double(i)/10_000)))
+        }
+        XCTAssertThrowsError(try GPX.encode(trip, limit: 120))
+    }
+}
