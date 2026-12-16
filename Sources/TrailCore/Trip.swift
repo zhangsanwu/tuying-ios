@@ -3,7 +3,7 @@ import Foundation
 struct Fix: Codable, Equatable {
     let lat: Double
     let lon: Double
-    let date: Date
+    var date: Date
     let accuracy: Double
     var altitude: Double?
     var speed: Double?
