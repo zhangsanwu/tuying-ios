@@ -11,6 +11,7 @@ struct TrackMap: View {
     var focus: Fix?
     var reset: Int = 0
     var interactive = false
+    var completed = false
     @State private var position: MapCameraPosition = .automatic
     @State private var following = true
 
@@ -24,7 +25,7 @@ struct TrackMap: View {
             }
             if let start = paths.first?.first {
                 Annotation("起点", coordinate: start.coordinate) {
-                    Circle().fill(.black).frame(width: 12, height: 12).overlay(Circle().stroke(.white, lineWidth: 3))
+                    Circle().fill(completed ? Color.lime : Color.black).frame(width: 12, height: 12).overlay(Circle().stroke(.white, lineWidth: 3))
                 }.annotationTitles(.hidden)
             }
             ForEach(marks.indices, id: \.self) { i in
@@ -33,12 +34,12 @@ struct TrackMap: View {
                 }.annotationTitles(.hidden)
             }
             if let end = paths.last?.last {
-                Annotation("当前位置", coordinate: end.coordinate) {
-                    if interactive {
+                Annotation(completed ? "终点" : "当前位置", coordinate: end.coordinate) {
+                    if interactive && !completed {
                         Image(systemName: "location.north.fill").font(.title3).foregroundStyle(Color.lime)
                             .padding(12).background(Color.lime.opacity(0.18), in: Circle()).shadow(radius: 4)
                     } else {
-                        Circle().fill(Color.lime).frame(width: 10, height: 10).overlay(Circle().stroke(.white))
+                        Circle().fill(completed ? Color.orange : Color.lime).frame(width: 10, height: 10).overlay(Circle().stroke(.white))
                     }
                 }.annotationTitles(.hidden)
             }

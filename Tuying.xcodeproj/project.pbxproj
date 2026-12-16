@@ -84,6 +84,26 @@
 			isa = PBXBuildFile;
 			fileRef = A00000000000000000000111;
 		};
+		A00000000000000000000112 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/PlaceEditor.swift";
+			sourceTree = "<group>";
+		};
+		A00000000000000000000212 = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000112;
+		};
+		A00000000000000000000113 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Sources/TrailCore/Places.swift";
+			sourceTree = "<group>";
+		};
+		A00000000000000000000213 = {
+			isa = PBXBuildFile;
+			fileRef = A00000000000000000000113;
+		};
 		A00000000000000000000108 = {
 			isa = PBXFileReference;
 			lastKnownFileType = text.plist.xml;
@@ -128,6 +148,8 @@
 				A00000000000000000000106,
 				A00000000000000000000107,
 				A00000000000000000000111,
+				A00000000000000000000113,
+				A00000000000000000000112,
 				A00000000000000000000108,
 				A00000000000000000000109,
 				A00000000000000000000110,
@@ -155,6 +177,8 @@
 				A00000000000000000000206,
 				A00000000000000000000207,
 				A00000000000000000000211,
+				A00000000000000000000213,
+				A00000000000000000000212,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -256,10 +280,10 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tuying.trail;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -273,10 +297,10 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tuying.trail;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

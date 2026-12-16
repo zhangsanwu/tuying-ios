@@ -3,17 +3,22 @@ import Foundation
 enum GPX {
     static let byteLimit = 16 * 1024 * 1024 - 1
 
-    static func encode(_ trip: Trip, separate: Bool = false, limit: Int = byteLimit) throws -> [Data] {
+    static func encode(_ trip: Trip, separate: Bool = false, limit: Int = byteLimit, places: TripPlaces = TripPlaces()) throws -> [Data] {
         guard trip.pointCount >= 2, trip.meters >= 0.02 else { throw TrailError.empty }
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let locale = Locale(identifier: "en_US_POSIX")
         func decimal(_ n: Double) -> String { String(format: "%.8f", locale: locale, n) }
-        func xml(_ p: Fix, marker: Bool = false) -> String {
-            let tag = marker ? "wpt" : "trkpt"
+        func escaped(_ text: String) -> String {
+            text.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+        }
+        func xml(_ p: Fix, label: String? = nil) -> String {
+            let tag = label == nil ? "trkpt" : "wpt"
             let ele = p.altitude.map { "<ele>\(decimal($0))</ele>" } ?? ""
-            let name = marker ? "<name>精彩标记</name>" : ""
+            let name = label.map { "<name>\(escaped($0))</name>" } ?? ""
             return "<\(tag) lat=\"\(decimal(p.lat))\" lon=\"\(decimal(p.lon))\">\(ele)<time>\(formatter.string(from: p.date))</time>\(name)</\(tag)>\n"
         }
         let header = """
@@ -21,7 +26,7 @@ enum GPX {
         <gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Tuying Trail">
 
         """
-        let open = "<trk><name>途影轨迹</name><trkseg>\n"
+        let open = "<trk><name>\(escaped(places.title))</name><trkseg>\n"
         let close = "</trkseg></trk></gpx>\n"
         let divider = "</trkseg><trkseg>\n"
         var files = [Data]()
@@ -30,8 +35,14 @@ enum GPX {
             let from = first[begin].date
             let until = last[end - 1].date
             var data = Data(header.utf8)
+            if !places.start.isEmpty, from == trip.segments.first?.first?.date {
+                data.append(contentsOf: xml(first[begin], label: places.start).utf8)
+            }
+            if !places.end.isEmpty, until == trip.lastRecorded?.date {
+                data.append(contentsOf: xml(last[end - 1], label: places.end).utf8)
+            }
             for p in trip.markers where p.date >= from && p.date <= until {
-                data.append(contentsOf: xml(p, marker: true).utf8)
+                data.append(contentsOf: xml(p, label: "精彩标记").utf8)
             }
             data.append(contentsOf: open.utf8)
             outer: for k in groups.indices {

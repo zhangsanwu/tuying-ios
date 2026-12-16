@@ -68,6 +68,11 @@ struct ActionStyle: ButtonStyle {
 struct RecordPage: View {
     @EnvironmentObject private var r: Recorder
     @State private var confirm = false
+    @State private var editingPlaces = false
+    private var places: TripPlaces {
+        guard let id = r.trip?.id else { return r.draft }
+        return r.namedTrips[id] ?? TripPlaces()
+    }
     @Environment(\.openURL) private var openURL
 
     var status: String {
@@ -111,6 +116,18 @@ struct RecordPage: View {
                         }
                     }
                 }
+                if !r.active && !r.blocked {
+                    Button { editingPlaces = true } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "mappin.and.ellipse")
+                            Text(places.empty ? "起点和终点" : places.title).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text(places.empty ? "选填" : "编辑").font(.subheadline).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                        }.padding(.horizontal, 16).frame(minHeight: 50)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+                    }.buttonStyle(.plain).disabled(r.requesting)
+                }
                 if r.blocked {
                     Button("重试恢复") { r.restore() }.buttonStyle(ActionStyle())
                 } else if r.active {
@@ -139,6 +156,9 @@ struct RecordPage: View {
             .background(LinearGradient(colors: [.tile, .ink], startPoint: .top, endPoint: .bottom))
         }
         .background(Color.ink)
+        .sheet(isPresented: $editingPlaces) {
+            PlaceEditor(tripID: r.trip?.id, current: places)
+        }
         .confirmationDialog("结束本次行程并保存？", isPresented: $confirm, titleVisibility: .visible) {
             Button("结束并保存") { r.finish() }
             Button("取消", role: .cancel) {}

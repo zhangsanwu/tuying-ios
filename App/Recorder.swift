@@ -22,6 +22,20 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var message: String?
     @Published var share: Export?
     @Published var tab = 0
+    @Published private(set) var draft = TripPlaces()
+    @Published private(set) var namedTrips: [UUID: TripPlaces] = [:]
+
+    func savePlaces(_ places: TripPlaces, for id: UUID?) throws {
+        guard let id else {
+            draft = places
+            return
+        }
+        guard let storage, trip?.id == id || history.contains(where: { $0.id == id }) else {
+            throw TrailError.conflict
+        }
+        try storage.savePlaces(places, for: id)
+        namedTrips[id] = places.empty ? nil : places
+    }
     @Published var recenter = 0
     var active: Bool { trip?.active == true && !blocked }
 
@@ -40,6 +54,15 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             storage = journal
             trip = result.0
             history = result.1
+            var names: [UUID: TripPlaces] = [:]
+            var ids = history.map(\.id)
+            if let trip { ids.append(trip.id) }
+            for id in ids {
+                let places = journal.places(id)
+                if !places.empty { names[id] = places }
+            }
+            namedTrips = names
+            if trip != nil { draft = TripPlaces() }
             blocked = false
             if trip != nil { message = "上次行程已恢复并暂停。继续记录会开启新的一段。" }
         } catch { fail(error) }
@@ -84,7 +107,12 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             guard let storage, !blocked, !active else { return }
             do {
                 if trip == nil {
-                    trip = try storage.start(Date())
+                    let newTrip = try storage.start(Date(), places: draft)
+                    trip = newTrip
+                    if !draft.empty {
+                        namedTrips[newTrip.id] = draft
+                        draft = TripPlaces()
+                    }
                 } else {
                     try storage.append(.resume(Date()), to: &trip!)
                 }
@@ -180,6 +208,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard let storage, !preparing else { return }
         do {
             try storage.remove(item.id)
+            namedTrips[item.id] = nil
             history.removeAll { $0.id == item.id }
         } catch { message = error.localizedDescription }
     }
@@ -193,7 +222,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 share = try await Task.detached(priority: .userInitiated) {
                     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                     let trip = try storage.read(item.id)
-                    let chunks = try GPX.encode(trip, separate: separate)
+                    let chunks = try GPX.encode(trip, separate: separate, places: storage.places(item.id))
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                     do {
                         var urls: [URL] = []

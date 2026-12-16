@@ -3,7 +3,7 @@ import SwiftUI
 struct HistoryPage: View {
     @EnvironmentObject private var r: Recorder
     @State private var removing: Summary?
-    @State private var details: Summary?
+    @State private var details: UUID?
     private var months: [Date] {
         Set(r.history.compactMap { Calendar.current.dateInterval(of: .month, for: $0.date)?.start }).sorted(by: >)
     }
@@ -35,13 +35,10 @@ struct HistoryPage: View {
             }
             .background(Color.ink)
             .navigationTitle("历史行程")
-            .sheet(item: $details) { item in
-                VStack(alignment: .leading, spacing: 16) {
-                    TrackMap(paths: item.preview, interactive: true).clipShape(RoundedRectangle(cornerRadius: 18))
-                    Text(item.date.formatted(date: .long, time: .shortened)).font(.title3.bold())
-                    Text("\(km(item.meters)) km · \(clock(item.seconds)) · \(item.count) 个点 · \(item.marks) 个标记").foregroundStyle(.secondary)
-                    Button("关闭") { details = nil }.buttonStyle(ActionStyle(bright: false))
-                }.padding()
+            .navigationDestination(item: $details) { id in
+                if let item = r.history.first(where: { $0.id == id }) {
+                    TripDetail(item: item)
+                }
             }
             .confirmationDialog("删除后无法恢复这条本地轨迹。", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { item in
                 Button("删除行程", role: .destructive) { r.remove(item) }
@@ -52,7 +49,7 @@ struct HistoryPage: View {
 
     private func card(_ item: Summary) -> some View {
         VStack(spacing: 0) {
-            Button { details = item } label: {
+            Button { details = item.id } label: {
                 if item.preview.isEmpty {
                     Text("未采集到有效位置").frame(maxWidth: .infinity, minHeight: 94).foregroundStyle(.secondary)
                 } else {
@@ -61,11 +58,15 @@ struct HistoryPage: View {
             }.buttonStyle(.plain).accessibilityLabel("查看路线")
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
+                    if let places = r.namedTrips[item.id] {
+                        Text(places.title).font(.headline).lineLimit(1).truncationMode(.middle)
+                    }
                     Text(item.date.formatted(.dateTime.locale(Locale(identifier: "zh_CN")).day().month().hour().minute())).font(.headline)
                     Text("\(km(item.meters)) km · \(clock(item.seconds))").foregroundStyle(.secondary).monospacedDigit()
                 }
                 Spacer()
                 Menu {
+                    Button("查看行程与编辑起终点", systemImage: "pencil") { details = item.id }
                     Button("导出完整 GPX", systemImage: "square.and.arrow.up") { r.export(item) }.disabled(item.meters < 0.02)
                     if item.preview.count > 1 {
                         Button("按有效行驶段导出", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { r.export(item, separate: true) }
@@ -76,6 +77,73 @@ struct HistoryPage: View {
                 }.tint(.white).accessibilityLabel("导出或删除")
             }.padding(.horizontal, 15).padding(.vertical, 12)
         }.background(Color.tile).clipShape(RoundedRectangle(cornerRadius: 17))
+    }
+}
+
+private struct TripDetail: View {
+    @EnvironmentObject private var r: Recorder
+    let item: Summary
+    @State private var editing = false
+    private var places: TripPlaces { r.namedTrips[item.id] ?? TripPlaces() }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if item.preview.isEmpty {
+                    ContentUnavailableView("未采集到有效位置", systemImage: "map")
+                } else {
+                    TrackMap(paths: item.preview, interactive: true, completed: true)
+                        .frame(height: 240).clipShape(RoundedRectangle(cornerRadius: 18))
+                }
+                HStack {
+                    Text(item.date.formatted(.dateTime.locale(Locale(identifier: "zh_CN")).month().day()))
+                        .font(.title2.bold())
+                    Spacer()
+                    Button { editing = true } label: {
+                        Label("编辑起终点", systemImage: "pencil").frame(minHeight: 44)
+                    }.disabled(r.preparing)
+                }
+                VStack(alignment: .leading, spacing: 16) {
+                    place(places.start, label: "起点", color: .lime)
+                    place(places.end, label: "终点", color: .orange)
+                }
+                Divider()
+                HStack {
+                    metric("里程 km", km(item.meters))
+                    Divider()
+                    metric("用时", clock(item.seconds))
+                }
+                Text("\(item.count) 个点 · \(item.marks) 个标记").font(.footnote).foregroundStyle(.secondary)
+                Button { r.export(item) } label: {
+                    Label("导出 GPX", systemImage: "square.and.arrow.up")
+                }.buttonStyle(ActionStyle(bright: false)).disabled(item.meters < 0.02 || r.preparing)
+                if item.meters < 0.02 {
+                    Text("未记录到有效位移，无法导出 GPX。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }.padding()
+        }.background(Color.ink).navigationTitle("行程详情").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("分享", systemImage: "square.and.arrow.up") { r.export(item) }
+                    .disabled(item.meters < 0.02 || r.preparing)
+            }
+        }
+        .sheet(isPresented: $editing) { PlaceEditor(tripID: item.id, current: places) }
+    }
+
+    private func place(_ text: String, label: String, color: Color) -> some View {
+        HStack(spacing: 12) {
+            Circle().fill(color).frame(width: 11, height: 11)
+            Text(label).font(.subheadline).foregroundStyle(.secondary)
+            Text(text.isEmpty ? "未填写" : text).foregroundStyle(text.isEmpty ? Color.gray : Color.white)
+        }
+    }
+
+    private func metric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.subheadline).foregroundStyle(.secondary)
+            Text(value).font(.title.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -149,13 +217,14 @@ struct SettingsPage: View {
                     Text("下次开始或继续时生效。锁屏期间仍会定位，可能增加耗电。GPS 信号和系统调度会影响采样频率。")
                 }
                 Section {
-                    NavigationLink {
-                        AddressEditor(current: server)
-                    } label: {
-                        ServerLabel(value: server)
+                    AddressForm(current: server)
+                    if let address = SyncAddress.normalized(server), let url = URL(string: address) {
+                        Link(destination: url) {
+                            Label("在浏览器中打开途影", systemImage: "safari")
+                        }
                     }
                 } header: { Text("数据同步") } footer: {
-                    Text("地址保存在本机，可从「同步」页打开。使用内网地址时请先连接家庭网络或 VPN。")
+                    Text("目前仅支持手动导出 GPX。地点联想通过此地址查询，使用内网地址时请连接家庭网络或 VPN。")
                 }
                 Section("本地存储") {
                     LabeledContent("已保存行程", value: "\(r.history.count) 次")
@@ -194,64 +263,68 @@ private struct ServerLabel: View {
 }
 
 private struct AddressEditor: View {
-    @Environment(\.dismiss) private var dismiss
+    let current: String
+    var body: some View {
+        Form { AddressForm(current: current) }
+            .navigationTitle("同步地址")
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollContentBackground(.hidden)
+            .background(Color.ink)
+    }
+}
+
+private struct AddressForm: View {
     @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
     @State private var draft: String
     @FocusState private var editing: Bool
+    @State private var saved = false
 
     init(current: String) { _draft = State(initialValue: current) }
 
-    private var validAddress: String? { SyncAddress.normalized(draft) }
-
     var body: some View {
-        Form {
-            Section {
-                HStack {
-                    TextField(SyncAddress.defaultValue, text: $draft)
-                        .accessibilityLabel("服务器地址")
-                        .font(.body.monospaced())
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($editing)
-                        .submitLabel(.done)
-                        .onSubmit { editing = false }
-                    if !draft.isEmpty {
-                        Button {
-                            draft = ""
-                            editing = true
-                        } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }.buttonStyle(.borderless).accessibilityLabel("清空地址")
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            Label("同步地址", systemImage: "server.rack")
+            HStack {
+                TextField(SyncAddress.defaultValue, text: $draft)
+                    .accessibilityLabel("服务器地址")
+                    .font(.callout.monospaced())
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($editing)
+                    .submitLabel(.done)
+                    .onSubmit { editing = false }
+                if !draft.isEmpty {
+                    Button {
+                        draft = ""
+                        editing = true
+                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.borderless).accessibilityLabel("清空地址")
                 }
-                Button("恢复默认地址") {
+            }.padding(.horizontal, 10).frame(minHeight: 44)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+            let normalized = SyncAddress.normalized(draft)
+            HStack {
+                Button("恢复默认") {
                     draft = SyncAddress.defaultValue
                     editing = false
-                }.disabled(draft == SyncAddress.defaultValue)
-            } header: {
-                Text("途影服务器")
-            } footer: {
-                if validAddress == nil {
-                    Text("请输入完整的 HTTP 或 HTTPS 地址，检查主机名和端口。请勿包含账号、密码、查询参数或锚点。")
-                        .foregroundStyle(.orange)
-                } else {
-                    Text("点击「保存」后生效。仅修改服务器地址，当前版本不会自动上传行程。")
-                }
-            }
-        }
-        .navigationTitle("同步地址")
-        .navigationBarTitleDisplayMode(.inline)
-        .scrollContentBackground(.hidden)
-        .background(Color.ink)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("保存") {
-                    guard let value = validAddress else { return }
+                }.buttonStyle(.borderless).tint(.white)
+                Spacer()
+                Button(saved ? "已保存" : "保存") {
+                    guard let value = normalized else { return }
                     server = value
-                    dismiss()
-                }.disabled(validAddress == nil)
+                    draft = value
+                    editing = false
+                    saved = true
+                }.buttonStyle(.borderedProminent).foregroundStyle(.black).disabled(normalized == nil)
+            }
+            if normalized == nil {
+                Text("请输入 HTTP 或 HTTPS 地址，不含账号、密码或查询参数。").font(.footnote).foregroundStyle(.orange)
+            } else if normalized != server {
+                Text("点击保存后生效").font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .onChange(of: server) { _, value in draft = value }
+        .onChange(of: draft) { _, value in if value != server { saved = false } }
     }
 }

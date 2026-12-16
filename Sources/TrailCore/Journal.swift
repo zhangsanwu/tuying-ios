@@ -30,10 +30,32 @@ struct Journal {
         #endif
     }
 
-    func start(_ date: Date) throws -> Trip {
+    // Names are independent of GPS data and the regenerable summary cache.
+    func places(_ id: UUID) -> TripPlaces {
+        guard let data = try? Data(contentsOf: url(id, "places")),
+              let value = try? JSONDecoder().decode(TripPlaces.self, from: data) else { return TripPlaces() }
+        return value
+    }
+
+    func savePlaces(_ value: TripPlaces, for id: UUID) throws {
+        let file = url(id, "places")
+        if value.empty {
+            if fm.fileExists(atPath: file.path) { try fm.removeItem(at: file) }
+        } else {
+            try atomic(try JSONEncoder().encode(value), to: file)
+        }
+    }
+
+    func start(_ date: Date, places: TripPlaces = TripPlaces()) throws -> Trip {
         var trip = Trip(id: UUID())
         let entry = Entry.begin(date)
-        try atomic(try JSONEncoder().encode(entry) + Data([10]), to: url(trip.id))
+        if !places.empty { try savePlaces(places, for: trip.id) }
+        do {
+            try atomic(try JSONEncoder().encode(entry) + Data([10]), to: url(trip.id))
+        } catch {
+            if !places.empty { try? savePlaces(TripPlaces(), for: trip.id) }
+            throw error
+        }
         trip.apply(entry)
         return trip
     }
@@ -100,6 +122,7 @@ struct Journal {
     func remove(_ id: UUID) throws {
         let index = url(id, "index")
         if fm.fileExists(atPath: index.path) { try fm.removeItem(at: index) }
+        try savePlaces(TripPlaces(), for: id)
         try fm.removeItem(at: url(id))
     }
 }
