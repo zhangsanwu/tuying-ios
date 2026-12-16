@@ -7,8 +7,13 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 fetch() {
   local file="$1" sha="$2" fw="$3"
-  curl --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 25 --max-time 180 -fsSL \
-    "https://a.amap.com/lbs/static/zip/$file" -o "$stage/$file"
+  local url="https://a.amap.com/lbs/static/zip/$file"
+  if [[ "$fw" == MAMapKit ]]; then
+    python3 fetch-map.py "$url" "$stage/$file" 45042391
+  else
+    curl --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 25 --max-time 180 -fsSL \
+      "$url" -o "$stage/$file"
+  fi
   echo "$sha  $stage/$file" | shasum -a 256 -c -
   ditto -x -k "$stage/$file" "$stage"
   xcrun lipo "$stage/$fw.framework/$fw" -verify_arch arm64
