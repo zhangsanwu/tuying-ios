@@ -31,6 +31,25 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var cameraStatus: String?
     var linked: Bool { cameraStatus != nil }
 
+    @Published private(set) var busy = false
+    private var physicalTrigger: CameraEvent?
+
+    func opened() {
+        guard !blocked, trip == nil || linked else { return }
+        camera.reconnectBound(self)
+    }
+
+    // A camera that was already filming on connection does not start sharing location.
+    func physicalStart(_ event: CameraEvent) {
+        if linked { cameraEvent(event); return }
+        guard !blocked, !requesting, trip == nil,
+              UIApplication.shared.applicationState == .active else { return }
+        physicalTrigger = event
+        standby = Trip(id: UUID())
+        cameraStatus = "相机待命"
+        request()
+    }
+
     func arm() {
         guard camera.ready, !camera.recording, !blocked, !requesting, trip == nil,
               UIApplication.shared.applicationState == .active else { return }
@@ -41,6 +60,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func cameraUnavailable() {
         guard linked else { return }
+        physicalTrigger = nil
         cameraStatus = nil
         if standby != nil {
             standby = nil
@@ -64,6 +84,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                     if !draft.empty { namedTrips[pending.id] = draft }
                     draft = TripPlaces()
                     standby = nil
+                    if !camera.gpsSharing { camera.shareGPS(camera.pushOnRecord) }
                 }
                 cameraStatus = "录像中"
             case .stop: cameraStatus = "已停录"
@@ -249,6 +270,11 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 if linked { camera.refreshGPS() }
                 recenter += 1
                 live.refresh(self, start: true)
+                if let event = physicalTrigger {
+                    physicalTrigger = nil
+                    if camera.ready && camera.recording { cameraEvent(event) }
+                    else { cameraUnavailable() }
+                }
             } catch { fail(error) }
         case .denied, .restricted:
             if standby != nil { camera.close() }
@@ -259,6 +285,59 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         default:
             if active { pause() }
         }
+    }
+
+    func runCamera(_ action: CameraCommand) async -> String? {
+        guard !busy, !blocked, !requesting else { return "请先完成当前操作" }
+        guard camera.fresh else { return "请先连接相机，等待状态更新" }
+        busy = true
+        defer { busy = false }
+        if action == .start {
+            if camera.recording { return "相机已在录像" }
+            guard trip == nil || (active && linked) else { return "请先恢复联动行程或结束当前行程" }
+            if standby == nil && trip == nil {
+                guard UIApplication.shared.applicationState == .active else { return "请打开途影轨迹以开启定位" }
+                guard let reading = camera.reading, action.allowed(reading,recording:false) else {
+                    return camera.reading?.warning ?? "请先选择录像模式并等待相机就绪"
+                }
+                arm()
+                while requesting && standby != nil {
+                    do { try await Task.sleep(for:.milliseconds(120)) }
+                    catch { cameraUnavailable(); return "已取消开录" }
+                }
+                guard !denied && linked && !blocked else { return "请检查精确定位权限和相机连接" }
+                if active && camera.recording { return nil }
+            }
+        }
+        let error = await camera.issue(action)
+        if action == .start {
+            if active && camera.recording { return nil }
+            if standby != nil { cameraUnavailable() }
+            return error ?? "请检查行程记录和相机状态"
+        }
+        return error
+    }
+
+    func control(_ action: CameraCommand) {
+        Task {
+            if let error = await runCamera(action) { message = error }
+            else if action == .photo { message = "相机已接受拍照指令" }
+        }
+    }
+
+    func endJourney() async -> String? {
+        guard !busy, trip != nil, !blocked else { return "当前无法结束行程" }
+        if linked {
+            guard camera.fresh else { return "暂时无法确认相机状态，行程已保留。请检查相机或选择仅保存行程。" }
+            if camera.recording {
+                if let error = await runCamera(.stop) { return error + "，行程已保留" }
+            }
+            guard camera.fresh, camera.reading?.idle == true, !camera.recording else {
+                return "尚未确认停录，行程已保留。请稍后重试。"
+            }
+        }
+        finish()
+        return trip == nil ? nil : "行程未保存，请检查本地存储"
     }
 
     func pause() {

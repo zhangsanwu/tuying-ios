@@ -227,12 +227,19 @@ struct SettingsPage: View {
     @EnvironmentObject private var r: Recorder
     @AppStorage("economy") private var economy = false
     @AppStorage("walking") private var walking = false
+    @State private var showCamera = false
     @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
 
     var body: some View {
         NavigationStack {
             List {
                 LiveSettings(live: r.live)
+                Section("相机与语音") {
+                    Button("相机联动") { showCamera = true }
+                        .sheet(isPresented:$showCamera) { CameraPanel(camera:r.camera) }
+                    Text("试试对 Siri 说「用途影轨迹开始录像」「用途影轨迹标记精彩片段」或「让途影轨迹切换到超级夜景」。首次使用请先连接相机。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("地图显示") {
                     Button { maps.showSetup = true } label: {
                         HStack {

@@ -80,6 +80,66 @@ final class TrailTests: XCTestCase {
         XCTAssertTrue(xml.contains("2023-11-14T22:13:23.000Z"))
     }
 
+    func testRealStatusFieldsAndPreviewMode() throws {
+        var body = [UInt8](repeating:0,count:38)
+        body[0] = 40
+        body[1] = 1
+        body[2] = 16
+        body[3] = 3
+        body[16] = 4
+        body[23] = 0x90
+        body[24] = 0x24
+        body[37] = 84
+        let state = try XCTUnwrap(CameraReadout(body))
+        XCTAssertEqual(state.mode,.night)
+        XCTAssertEqual(state.format,"4K · 30 fps")
+        XCTAssertEqual(state.battery,84)
+        XCTAssertEqual(state.remaining,9360)
+        XCTAssertEqual(state.capacity,1024)
+        XCTAssertNil(state.warning)
+        body[29] = 1
+        XCTAssertNil(CameraReadout(body))
+        XCTAssertNil(CameraReadout([1,1]))
+        let minimal = try XCTUnwrap(CameraReadout([1,1,16,6,0,0,0]))
+        XCTAssertNil(minimal.battery)
+        XCTAssertNil(minimal.remaining)
+        XCTAssertEqual(minimal.format,"4K · 60 fps")
+    }
+
+    func testStartAndStopAreDirectional() throws {
+        let id: [UInt8] = [1,2,3,4,5,6]
+        let idle = try XCTUnwrap(CameraReadout([1,1,16,6,0,0,0]))
+        let video = try XCTUnwrap(CameraReadout([1,3,16,6,0,1,0]))
+        let photo = try XCTUnwrap(CameraReadout([5,1,4,0,0,0,0]))
+        let begin = CameraCommand.start.frame(identity:id,sequence:3)
+        XCTAssertEqual(begin.body,[1,2,3,4,0,0,0,0,0])
+        XCTAssertEqual(begin.command,3)
+        XCTAssertEqual(begin.group,29)
+        XCTAssertEqual(CameraCommand.stop.frame(identity:id,sequence:4).body,[1,2,3,4,1,0,0,0,0])
+        XCTAssertTrue(CameraCommand.start.allowed(idle,recording:false))
+        XCTAssertFalse(CameraCommand.stop.allowed(idle,recording:false))
+        XCTAssertFalse(CameraCommand.start.allowed(video,recording:true))
+        XCTAssertFalse(CameraCommand.start.confirmed(video,recording:false))
+        XCTAssertTrue(CameraCommand.start.confirmed(video,recording:true))
+        XCTAssertFalse(CameraCommand.stop.confirmed(idle,recording:true))
+        XCTAssertTrue(CameraCommand.stop.confirmed(idle,recording:false))
+        XCTAssertFalse(CameraCommand.start.allowed(photo,recording:false))
+        XCTAssertTrue(CameraCommand.photo.allowed(photo,recording:false))
+    }
+
+    func testModeChangesOnlyWhileIdle() throws {
+        for mode in CaptureMode.allCases {
+            let cmd = CameraCommand.mode(mode)
+            let frame = cmd.frame(identity:[1,2,3,4],sequence:9)
+            XCTAssertEqual(frame.command,4)
+            XCTAssertEqual(frame.body,[1,2,3,4,mode.rawValue,0,0,0,0])
+            let ready = try XCTUnwrap(CameraReadout([mode.rawValue,1,0,0,0,0,0]))
+            XCTAssertTrue(cmd.confirmed(ready,recording:false))
+            XCTAssertFalse(cmd.allowed(ready,recording:true))
+            XCTAssertFalse(cmd.allowed(try XCTUnwrap(CameraReadout([1,3,16,6,0,2,0])),recording:false))
+        }
+    }
+
     func testOsmoFrame() {
         let bytes = Data([0xAA,0x1B,0,1,0,0,0,0,5,0,0x57,0xEE,0x1D,4,0,0,0x33,0xFF,10,1,0x47,0x39,0x36,0xF4,0xFA,0xE1,0xD0])
         var parser = OsmoDecoder()

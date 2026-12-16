@@ -87,6 +87,10 @@ private struct TripCard {
         HStack(spacing: 6) {
             Image(systemName: "mountain.2").foregroundStyle(lime)
             Text("途影轨迹")
+            if let power = state.battery, !context.isStale {
+                Text("\(power)%").font(.caption.monospacedDigit())
+                    .foregroundStyle(power <= 20 ? Color.orange : lime)
+            }
         }.font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
     }
 

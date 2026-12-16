@@ -54,6 +54,7 @@ final class LiveCoordinator: ObservableObject {
         var state = trip.liveSnapshot(at: now, latest: recorder.latest,
                                       places: showRoute ? recorder.namedTrips[trip.id] : nil)
         state.camera = recorder.cameraStatus
+        if recorder.linked { state.battery = recorder.camera.reading?.battery }
         if recorder.standby != nil { state.waiting = true }
         if sample && hadFix == state.canMark && now.timeIntervalSince(lastSent) < 5 { return }
         hadFix = state.canMark

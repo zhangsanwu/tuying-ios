@@ -24,7 +24,7 @@ struct TuyingApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $recorder.tab) {
-                RecordPage().tabItem { Label("记录", systemImage: "location.fill") }.tag(0)
+                RecordPage(camera: recorder.camera).tabItem { Label("记录", systemImage: "location.fill") }.tag(0)
                 HistoryPage().tabItem { Label("行程", systemImage: "map") }.tag(1)
                 TransferPage().tabItem { Label("同步", systemImage: "cloud") }.tag(2)
                 SettingsPage().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
@@ -37,9 +37,10 @@ struct TuyingApp: App {
             .onOpenURL { url in
                 if url.scheme == "tuyingtrail", url.host == "record" { recorder.tab = 0 }
             }
-            .onAppear { recorder.resumeIfReady() }
+            .onAppear { recorder.opened(); recorder.resumeIfReady() }
             .onChange(of: phase) { _, newPhase in
                 if newPhase == .active {
+                    recorder.opened()
                     recorder.checkPermission()
                     recorder.resumeIfReady()
                     recorder.sendWaiting()
@@ -85,6 +86,8 @@ struct ActionStyle: ButtonStyle {
 }
 
 struct RecordPage: View {
+    @ObservedObject var camera: CameraLink
+    @State private var showModes = false
     @EnvironmentObject private var maps: MapSettings
     @EnvironmentObject private var r: Recorder
     @State private var cameraSheet = false
@@ -101,7 +104,11 @@ struct RecordPage: View {
         if r.blocked { return "记录已中断" }
         if r.requesting { return "等待授权" }
         if r.denied { return "需要精确定位" }
+        if r.linked && !camera.ready { return "蓝牙断连" }
+        if camera.ready && camera.recording { return "录像中" }
         if r.standby != nil { return r.cameraStatus ?? "待命" }
+        if camera.ready && r.trip == nil { return "相机已连接" }
+        if camera.connecting { return "连接中" }
         if r.active { return r.latest == nil ? "定位中" : "记录中" }
         return r.trip == nil ? "准备出发" : "已暂停"
     }
@@ -113,8 +120,8 @@ struct RecordPage: View {
                 .overlay(alignment: .top) {
                     HStack {
                         HStack(spacing: 9) {
-                            Circle().fill(Color.lime).frame(width: 10, height: 10).shadow(color: .lime.opacity(0.55), radius: 5)
-                            Text(status).font(.headline).foregroundStyle(Color.lime)
+                            Circle().fill(camera.ready && camera.recording ? Color.red : Color.lime).frame(width: 10, height: 10).shadow(color: .lime.opacity(0.55), radius: 5)
+                            Text(status).font(.headline).foregroundStyle(camera.ready && camera.recording ? Color.white : Color.lime)
                         }.padding(.horizontal, 16).frame(height: 46).background(.ultraThinMaterial, in: Capsule())
                         Spacer()
                         if !maps.usingAMap && !r.active {
@@ -128,7 +135,7 @@ struct RecordPage: View {
                     }.padding()
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if !r.blocked && (r.trip == nil || r.linked) {
+                    if !r.blocked && !camera.ready && (r.trip == nil || r.linked) {
                         Button { cameraSheet = true } label: {
                             Label(r.standby != nil ? "联动设置" : (r.cameraStatus ?? "相机联动"),
                                   systemImage: r.cameraStatus == "录像中" ? "video.fill" : "video")
@@ -150,11 +157,14 @@ struct RecordPage: View {
                         }.padding(.trailing, 12).padding(.bottom, 36)
                     }
                 }
-            VStack(spacing: 20) {
+            VStack(spacing: 11) {
                 Capsule().fill(.secondary).frame(width: 45, height: 4)
+                if useCamera {
+                    CameraHeader(camera:camera, showPanel:$cameraSheet, showModes:$showModes)
+                }
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     let recent = r.latest.flatMap { tick.date.timeIntervalSince($0.date) < 10 ? $0 : nil }
-                    VStack(spacing: 22) {
+                    VStack(spacing: 10) {
                         Text(clock(r.trip?.elapsed(at: tick.date) ?? 0))
                             .font(.system(size: 49, weight: .bold, design: .rounded)).monospacedDigit()
                         HStack(spacing: 0) {
@@ -166,7 +176,7 @@ struct RecordPage: View {
                         }
                     }
                 }
-                if !r.active && !r.blocked {
+                if !r.active && !r.blocked && !useCamera {
                     if let trip = r.trip, !trip.markers.isEmpty {
                         Button { namingMarks = true } label: {
                             Label("编辑精彩标记 · \(trip.markers.count)", systemImage: "flag")
@@ -185,6 +195,8 @@ struct RecordPage: View {
                 }
                 if r.blocked {
                     Button("重试恢复") { r.restore() }.buttonStyle(ActionStyle())
+                } else if useCamera {
+                    CaptureButtons(camera: camera, confirm:$confirm, places:$editingPlaces)
                 } else if r.standby != nil {
                     Button("退出待命") { r.camera.close() }.buttonStyle(ActionStyle(bright: false))
                 } else if r.active {
@@ -209,18 +221,28 @@ struct RecordPage: View {
                     }
                 }
             }
-            .padding(.horizontal, 22).padding(.top, 12).padding(.bottom, 20)
+            .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 10)
             .background(LinearGradient(colors: [.tile, .ink], startPoint: .top, endPoint: .bottom))
         }
         .background(Color.ink)
+        .sheet(isPresented: $showModes) { ModePicker(camera:camera).presentationDetents([.fraction(0.78),.large]) }
         .sheet(isPresented: $namingMarks) { MarkerNames() }
         .sheet(isPresented: $editingPlaces) {
             PlaceEditor(tripID: r.trip?.id, current: places)
         }
         .confirmationDialog("结束本次行程并保存？", isPresented: $confirm, titleVisibility: .visible) {
-            Button("结束并保存") { r.finish() }
+            Button(r.linked && camera.recording ? "停止录像并保存" : "结束并保存") {
+                Task { if let error = await r.endJourney() { r.message = error } }
+            }
+            if r.linked && (!camera.fresh || camera.reading?.idle != true) {
+                Button("仅保存行程，机身需自行停录") { r.finish() }
+            }
             Button("取消", role: .cancel) {}
         }
+    }
+
+    private var useCamera: Bool {
+        !r.blocked && (camera.ready || r.linked) && (r.linked || r.trip == nil)
     }
 
     private func metric(_ title: String, _ value: String) -> some View {
