@@ -16,6 +16,7 @@ func km(_ meters: Double) -> String { String(format: "%.1f", meters / 1000) }
 
 @main
 struct TuyingApp: App {
+    @StateObject private var maps = MapSettings()
     @StateObject private var recorder = Recorder()
     @Environment(\.scenePhase) private var phase
 
@@ -30,6 +31,8 @@ struct TuyingApp: App {
             .preferredColorScheme(.dark)
             .tint(.lime)
             .environmentObject(recorder)
+            .environmentObject(maps)
+            .sheet(isPresented: $maps.showSetup) { MapSetup().environmentObject(maps) }
             .onChange(of: phase) { _, newPhase in
                 if newPhase == .active { recorder.checkPermission() }
             }
@@ -66,6 +69,7 @@ struct ActionStyle: ButtonStyle {
 }
 
 struct RecordPage: View {
+    @EnvironmentObject private var maps: MapSettings
     @EnvironmentObject private var r: Recorder
     @State private var confirm = false
     @State private var editingPlaces = false
@@ -86,7 +90,7 @@ struct RecordPage: View {
     var body: some View {
         VStack(spacing: 0) {
             TrackMap(paths: r.trip?.preview(maxPoints: 1600) ?? [], marks: r.trip?.markers ?? [],
-                     focus: r.trip?.lastRecorded, reset: r.recenter, interactive: true)
+                     focus: r.latest ?? r.trip?.lastRecorded, reset: r.recenter, interactive: true)
                 .overlay(alignment: .top) {
                     HStack {
                         HStack(spacing: 9) {
@@ -94,12 +98,26 @@ struct RecordPage: View {
                             Text(status).font(.headline).foregroundStyle(Color.lime)
                         }.padding(.horizontal, 16).frame(height: 46).background(.ultraThinMaterial, in: Capsule())
                         Spacer()
+                        if !maps.usingAMap && !r.active {
+                            Button("启用高德") { maps.showSetup = true }
+                                .font(.subheadline).padding(.horizontal, 12).frame(height: 44)
+                                .background(.regularMaterial, in: Capsule())
+                        }
                         Button { r.recenter += 1 } label: {
                             Image(systemName: "location").frame(width: 46, height: 46).background(.regularMaterial, in: Circle())
                         }.accessibilityLabel("回到当前位置").tint(.white).disabled(r.trip?.lastRecorded == nil)
                     }.padding()
                 }
-                .ignoresSafeArea(edges: .top)
+                .overlay(alignment: .bottomTrailing) {
+                    if r.active {
+                        TimelineView(.periodic(from: .now, by: 2)) { tick in
+                            let recent = r.latest.flatMap { tick.date.timeIntervalSince($0.date) <= 10 ? $0 : nil }
+                            Text(recent.map { "定位 ±\(Int(ceil($0.accuracy))) 米" } ?? "等待定位")
+                                .font(.caption.monospacedDigit()).padding(8)
+                                .background(.regularMaterial, in: Capsule())
+                        }.padding(.trailing, 12).padding(.bottom, 36)
+                    }
+                }
             VStack(spacing: 20) {
                 Capsule().fill(.secondary).frame(width: 45, height: 4)
                 TimelineView(.periodic(from: .now, by: 1)) { tick in

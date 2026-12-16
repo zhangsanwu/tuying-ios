@@ -1,6 +1,6 @@
 # 途影轨迹
 
-一款以记录为主的中文 iPhone 应用。使用 SwiftUI、Core Location 和 MapKit，最低支持 iOS 17。轨迹保存在设备本地，无需登录。地图底图由系统提供，离线时可能无法加载。
+一款以记录为主的中文 iPhone 应用。使用 SwiftUI、Core Location、高德地图和 MapKit，最低支持 iOS 17。轨迹保存在设备本地，无需登录。配置高德后使用高德原生地图，未启用时保留系统地图。离线时可能无法加载底图。
 
 ## 开始记录
 
@@ -11,6 +11,14 @@
 5. 「同步」页提供手动文件传输。「设置」可选择自驾或步行、高精度或约十米定位，下次记录或继续时生效。
 
 位置授权和后台记录遵循 [Apple 后台定位说明](https://developer.apple.com/documentation/corelocation/cllocationmanager/allowsbackgroundlocationupdates)。应用只在用户主动操作且处于前台时启动。系统可能中断更新。强制关闭、崩溃或重启后不会自动在后台重新开始。重开应用会恢复到最后写入事件并暂停，期间缺失的位置和时间不会补造。暂停、恢复、删除或导出请在安全停车后操作。
+
+## 高德地图
+
+1. 真机安装后点「记录 → 启用高德」或「设置 → 地图显示 → 高德地图」，复制当前 App 显示的 Bundle ID。使用签名工具时，请以安装后显示的值为准。
+2. 在[高德控制台](https://console.amap.com/dev/key/app)给应用[添加 iOS 平台 SDK Key](https://lbs.amap.com/api/ios-sdk/guide/create-project/get-key)，绑定刚复制的标识。原有 Web 服务 Key 仅用于途影服务器查询地点。
+3. 在手机上粘贴 iOS Key，阅读[高德开放平台隐私政策](https://lbs.amap.com/pages/privacy/)后自行决定是否同意。保存后切换记录页、列表和行程详情的底图。保存表示已完成本机配置，鉴权结果以真机加载为准。可以随时撤回同意，或删除本机钥匙串中的 Key。
+4. 使用高德开放平台地图 SDK 无 IDFA 版绘制轨迹，可能涉及位置、设备、网络、传感器和应用信息。未同意时不初始化高德地图。地点联想独立设置。
+5. 仅绘制高德地图时使用[高德坐标转换](https://lbs.amap.com/api/ios-sdk/guide/computing-equipment/amap-calculate-tool)，GPS 文件、里程和 GPX 使用原始坐标。实时定位精度显示的是系统估算值，不判断高架或地面层级。静止时较新的定位可以单独刷新光标，不给已有轨迹补点。
 
 ## 选填起点和终点
 
@@ -35,7 +43,7 @@
 
 ## 构建和测试
 
-在 macOS 上打开 `Tuying.xcodeproj`，选择共享方案 `Tuying`。核心逻辑也可在项目根目录使用 `swift test` 独立测试。没有第三方应用依赖。
+macOS 首次编译前先在仓库根目录运行 `bash prepare-maps.sh`，从高德官网下载固定版本的地图和基础库并校验 SHA-256。请勿把 Vendor 目录、密钥或个人轨迹提交到仓库。然后打开 `Tuying.xcodeproj`，选择共享方案 `Tuying`。核心逻辑也可在项目根目录使用 `swift test` 独立测试。真机链接高德原生库，模拟器只编译系统地图回退路径。
 
 在 GitHub 仓库的 Actions 页面选择 **Tuying iPhone → Run workflow → main**。仅支持手动触发，普通 push 不会构建。工作流依据 [GitHub 的 Xcode 27 镜像清单](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md) 指定 Xcode 27.2。镜像如有调整，请检查 DEVELOPER_DIR。
 

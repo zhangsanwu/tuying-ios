@@ -13,3 +13,4 @@ xcuserdata/
 *.gpx
 *.log
 .env*
+Vendor/

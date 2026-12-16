@@ -12,6 +12,78 @@ struct TrackMap: View {
     var reset: Int = 0
     var interactive = false
     var completed = false
+    @EnvironmentObject private var maps: MapSettings
+
+    var body: some View {
+        #if targetEnvironment(simulator)
+        systemMap
+        #else
+        if maps.usingAMap {
+            NativeTrailMap(paths: paths, marks: marks, focus: focus, reset: reset,
+                           interactive: interactive, completed: completed)
+                .id(maps.generation)
+        } else {
+            systemMap
+        }
+        #endif
+    }
+
+    private var systemMap: some View {
+        SystemTrackMap(paths: paths, marks: marks, focus: focus, reset: reset,
+                       interactive: interactive, completed: completed)
+    }
+}
+
+#if !targetEnvironment(simulator)
+private struct NativeTrailMap: UIViewRepresentable {
+    let paths: [[Fix]]
+    var marks: [Fix] = []
+    var focus: Fix?
+    var reset: Int = 0
+    var interactive = false
+    var completed = false
+
+    final class Coordinator {
+        var paths: [[Fix]]?
+        var marks: [Fix] = []
+        var focus: Fix?
+        var reset = -1
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> TYTrailMap { TYTrailMap(frame: CGRect(x: 0, y: 0, width: 320, height: 180)) }
+
+    func updateUIView(_ view: TYTrailMap, context: Context) {
+        let previous = context.coordinator
+        let geometryChanged = previous.paths != paths || previous.marks != marks
+        guard geometryChanged || previous.focus != focus || previous.reset != reset else { return }
+        if geometryChanged {
+            view.display(paths: paths.map { $0.map(location) }, marks: marks.map(location),
+                         focus: focus.map(location), reset: reset, interactive: interactive, completed: completed)
+        } else {
+            view.moveCursor(focus.map(location), reset: reset)
+        }
+        previous.paths = paths
+        previous.marks = marks
+        previous.focus = focus
+        previous.reset = reset
+    }
+
+    private func location(_ fix: Fix) -> CLLocation {
+        CLLocation(latitude: fix.lat, longitude: fix.lon)
+    }
+
+    static func dismantleUIView(_ view: TYTrailMap, coordinator: Coordinator) { view.detach() }
+}
+#endif
+
+private struct SystemTrackMap: View {
+    let paths: [[Fix]]
+    var marks: [Fix] = []
+    var focus: Fix?
+    var reset: Int = 0
+    var interactive = false
+    var completed = false
     @State private var position: MapCameraPosition = .automatic
     @State private var following = true
 
@@ -33,7 +105,7 @@ struct TrackMap: View {
                     Image(systemName: "flag.fill").foregroundStyle(.orange).shadow(radius: 3)
                 }.annotationTitles(.hidden)
             }
-            if let end = paths.last?.last {
+            if let end = focus ?? paths.last?.last {
                 Annotation(completed ? "终点" : "当前位置", coordinate: end.coordinate) {
                     if interactive && !completed {
                         Image(systemName: "location.north.fill").font(.title3).foregroundStyle(Color.lime)

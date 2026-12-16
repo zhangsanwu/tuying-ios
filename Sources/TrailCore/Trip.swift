@@ -61,6 +61,20 @@ struct Trip {
         duration + (since.map { max(0, time.timeIntervalSince($0)) } ?? 0)
     }
 
+    // A more precise stationary fix may improve the map without creating mileage.
+    func displayFix(_ raw: Fix, received: Date, previous: Fix?) -> Fix? {
+        guard let start = since, let prior = last, let p = raw.cleaned(),
+              p.date >= start, p.date > prior.date, p.date <= received,
+              received.timeIntervalSince(p.date) < 5,
+              (p.speed ?? 0) < 0.65,
+              p.meters(to: prior) <= max(8, prior.accuracy + p.accuracy) else { return nil }
+        if let previous {
+            guard p.date > previous.date else { return nil }
+            if p.date.timeIntervalSince(previous.date) < 10, p.accuracy > previous.accuracy + 3 { return nil }
+        }
+        return p
+    }
+
     // Reject stale callbacks, stationary scatter and physically implausible jumps.
     func accept(_ raw: Fix, received: Date) -> Fix? {
         guard let start = since, let p = raw.cleaned(), p.date >= start,

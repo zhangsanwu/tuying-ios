@@ -192,8 +192,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                               altitude: location.verticalAccuracy >= 0 ? location.altitude : nil,
                               speed: location.speed >= 0 ? location.speed : nil)
                 guard let p = trip?.accept(raw, received: now) else {
-                    if let p = raw.cleaned(), let prior = trip?.last, p.date > prior.date,
-                       now.timeIntervalSince(p.date) < 5, p.meters(to: prior) < 8, (p.speed ?? 0) < 0.65 {
+                    if let p = trip?.displayFix(raw, received: now, previous: latest) {
                         latest = p
                     }
                     continue

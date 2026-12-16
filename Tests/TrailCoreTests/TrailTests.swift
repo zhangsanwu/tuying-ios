@@ -74,6 +74,25 @@ final class TrailTests: XCTestCase {
         XCTAssertEqual(trip.meters, 0)
     }
 
+    func testStationaryRefinementDoesNotChangeStoredRoute() {
+        var trip = Trip(id: UUID())
+        trip.apply(.begin(t))
+        let initial = Fix(lat: 0, lon: 0, date: t, accuracy: 32)
+        trip.apply(.sample(initial))
+        let now = t.addingTimeInterval(3)
+        let refined = Fix(lat: 0, lon: 0.00009, date: now, accuracy: 3)
+        XCTAssertNil(trip.accept(refined, received: now))
+        XCTAssertEqual(trip.displayFix(refined, received: now, previous: initial), refined)
+        XCTAssertEqual(trip.pointCount, 1)
+        XCTAssertEqual(trip.lastRecorded, initial)
+        XCTAssertEqual(trip.meters, 0)
+        XCTAssertNil(trip.displayFix(refined, received: now.addingTimeInterval(10), previous: nil))
+        let jump = Fix(lat: 0, lon: 0.05, date: now, accuracy: 5)
+        XCTAssertNil(trip.displayFix(jump, received: now, previous: nil))
+        trip.apply(.pause(now))
+        XCTAssertNil(trip.displayFix(refined, received: now, previous: nil))
+    }
+
     func testGPXFormatAndSplitting() throws {
         var trip = Trip(id: UUID())
         trip.apply(.begin(t))

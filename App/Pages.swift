@@ -53,7 +53,7 @@ struct HistoryPage: View {
                 if item.preview.isEmpty {
                     Text("未采集到有效位置").frame(maxWidth: .infinity, minHeight: 94).foregroundStyle(.secondary)
                 } else {
-                    TrackMap(paths: item.preview).frame(height: 128).allowsHitTesting(false)
+                    TrackMap(paths: item.preview, completed: true).frame(height: 128).allowsHitTesting(false)
                 }
             }.buttonStyle(.plain).accessibilityLabel("查看路线")
             HStack {
@@ -195,6 +195,7 @@ struct TransferPage: View {
 }
 
 struct SettingsPage: View {
+    @EnvironmentObject private var maps: MapSettings
     @EnvironmentObject private var r: Recorder
     @AppStorage("economy") private var economy = false
     @AppStorage("walking") private var walking = false
@@ -203,6 +204,16 @@ struct SettingsPage: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("地图显示") {
+                    Button { maps.showSetup = true } label: {
+                        HStack {
+                            Label("高德地图", systemImage: "map").foregroundStyle(.white)
+                            Spacer()
+                            Text(maps.usingAMap ? "已启用" : "设置 iOS Key")
+                            Image(systemName: "chevron.right").font(.footnote)
+                        }
+                    }
+                }
                 Section {
                     Picker(selection: $economy) {
                         Text("高精度").tag(false)
