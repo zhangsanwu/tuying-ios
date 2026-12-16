@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           swift --version
-          plutil -lint App/Info.plist App/PrivacyInfo.xcprivacy Tuying.xcodeproj/project.pbxproj
+          plutil -lint App/Info.plist App/Widget.plist App/PrivacyInfo.xcprivacy Tuying.xcodeproj/project.pbxproj
           xcodebuild -list -project Tuying.xcodeproj
       - name: Test recording, recovery and GPX on macOS
         run: swift test
@@ -45,6 +45,15 @@ jobs:
           set -euo pipefail
           app="$RUNNER_TEMP/Tuying/Build/Products/Release-iphoneos/Tuying.app"
           test -x "$app/Tuying"
+          widget="$app/PlugIns/TripLive.appex"
+          test -x "$widget/TripLive"
+          xcrun lipo "$widget/TripLive" -verify_arch arm64
+          test "$(plutil -extract NSSupportsLiveActivities raw "$app/Info.plist")" = true
+          test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$widget/Info.plist")" = com.apple.widgetkit-extension
+          test "$(plutil -extract CFBundleIdentifier raw "$widget/Info.plist")" = "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist").TripLive"
+          for key in CFBundleVersion CFBundleShortVersionString; do
+            test "$(plutil -extract "$key" raw "$app/Info.plist")" = "$(plutil -extract "$key" raw "$widget/Info.plist")"
+          done
           test -f "$app/AMap.bundle/bundleVersion.txt"
           strings "$app/Tuying" > "$RUNNER_TEMP/tuying-symbols"
           grep -Fq MAMapView "$RUNNER_TEMP/tuying-symbols"

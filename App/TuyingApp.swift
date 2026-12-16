@@ -17,7 +17,7 @@ func km(_ meters: Double) -> String { String(format: "%.1f", meters / 1000) }
 @main
 struct TuyingApp: App {
     @StateObject private var maps = MapSettings()
-    @StateObject private var recorder = Recorder()
+    @StateObject private var recorder = Recorder.shared
     @Environment(\.scenePhase) private var phase
     @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
 
@@ -34,8 +34,16 @@ struct TuyingApp: App {
             .environmentObject(recorder)
             .environmentObject(maps)
             .sheet(isPresented: $maps.showSetup) { MapSetup().environmentObject(maps) }
+            .onOpenURL { url in
+                if url.scheme == "tuyingtrail", url.host == "record" { recorder.tab = 0 }
+            }
+            .onAppear { recorder.resumeIfReady() }
             .onChange(of: phase) { _, newPhase in
-                if newPhase == .active { recorder.checkPermission(); recorder.sendWaiting() }
+                if newPhase == .active {
+                    recorder.checkPermission()
+                    recorder.resumeIfReady()
+                    recorder.sendWaiting()
+                }
             }
             .onChange(of: server) { _, _ in recorder.confirmServer(nil) }
             .task {

@@ -10,6 +10,22 @@ struct Export: Identifiable {
 
 @MainActor
 final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
+    static let shared = Recorder()
+    let live = LiveCoordinator()
+    private var pendingResume: String?
+
+    func resumeFromLive(_ id: String) {
+        tab = 0
+        pendingResume = id
+        resumeIfReady()
+    }
+
+    func resumeIfReady() {
+        guard let pendingResume, UIApplication.shared.applicationState == .active else { return }
+        self.pendingResume = nil
+        if trip?.id.uuidString == pendingResume, !blocked, !active { request() }
+    }
+
     private let gps = CLLocationManager()
     private var storage: Journal?
     private(set) var trip: Trip?
@@ -35,6 +51,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
         try storage.savePlaces(places, for: id)
         namedTrips[id] = places.empty ? nil : places
+        if trip?.id == id { live.refresh(self) }
     }
     @Published var recenter = 0
     @Published private(set) var outbox: TripOutbox = {
@@ -112,6 +129,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             namedTrips = names
             if trip != nil { draft = TripPlaces() }
             blocked = false
+            live.restore(self)
             if trip != nil { message = "上次行程已恢复并暂停。继续记录会开启新的一段。" }
         } catch { fail(error) }
     }
@@ -126,6 +144,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func fail(_ error: Error) {
         stopGPS()
         blocked = true
+        live.stop()
         message = "已停止定位。\(error.localizedDescription) 请检查存储后重试恢复。"
     }
 
@@ -173,6 +192,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 gps.allowsBackgroundLocationUpdates = true
                 gps.startUpdatingLocation()
                 recenter += 1
+                live.refresh(self, start: true)
             } catch { fail(error) }
         case .denied, .restricted:
             if active { pause() }
@@ -187,7 +207,10 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     func pause() {
         guard active, let storage else { return }
         stopGPS()
-        do { try storage.append(.pause(Date()), to: &trip!) }
+        do {
+            try storage.append(.pause(Date()), to: &trip!)
+            live.refresh(self)
+        }
         catch { fail(error) }
     }
 
@@ -203,17 +226,19 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 queue(summary)
             }
             trip = nil
+            live.stop()
             tab = 1
         } catch { fail(error) }
     }
 
     func mark() {
-        guard active, let storage, let point = trip?.last, Date().timeIntervalSince(point.date) < 30 else {
+        guard active, let storage, let point = latest, Date().timeIntervalSince(point.date) < 10 else {
             message = "请等定位稳定后再标记。"
             return
         }
         do {
             try storage.append(.mark(point), to: &trip!)
+            live.refresh(self)
             objectWillChange.send()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         } catch { fail(error) }
@@ -225,6 +250,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard active else { return }
         if let reason = error as? CLError, reason.code == .locationUnknown {
             latest = nil
+            live.refresh(self, sample: true)
             return
         }
         pause()
@@ -250,6 +276,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 try storage.append(.sample(p), to: &trip!)
                 latest = p
             }
+            live.refresh(self, sample: true)
         } catch { fail(error) }
     }
 

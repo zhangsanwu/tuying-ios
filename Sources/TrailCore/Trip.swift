@@ -61,6 +61,25 @@ struct Trip {
         duration + (since.map { max(0, time.timeIntervalSince($0)) } ?? 0)
     }
 
+    func liveSnapshot(at now: Date, latest: Fix?, places: TripPlaces?) -> LiveSnapshot {
+        let current = latest.flatMap { point -> Fix? in
+            guard let since, point.date >= since,
+                  (0..<10).contains(now.timeIntervalSince(point.date)) else { return nil }
+            return point.cleaned()
+        }
+        let route = places.flatMap { value -> String? in
+            guard !value.empty else { return nil }
+            // Bound the payload even for pasted Unicode names.
+            return TripPlaces(start: String(value.start.unicodeScalars.prefix(40)),
+                              end: String(value.end.unicodeScalars.prefix(40))).title
+        }
+        return LiveSnapshot(timerStart: since?.addingTimeInterval(-duration),
+                            elapsed: Int(elapsed(at: now)), meters: meters,
+                            speed: current?.speed.map { $0 * 3.6 },
+                            accuracy: current.map { Int(ceil($0.accuracy)) },
+                            marks: markers.count, route: route)
+    }
+
     // A more precise stationary fix may improve the map without creating mileage.
     func displayFix(_ raw: Fix, received: Date, previous: Fix?) -> Fix? {
         guard let start = since, let prior = last, let p = raw.cleaned(),

@@ -8,6 +8,44 @@ final class TrailTests: XCTestCase {
         Fix(lat: 0, lon: lon, date: t.addingTimeInterval(offset), accuracy: 5, altitude: height, speed: 10)
     }
 
+    func testLiveTimerIgnoresPausedTimeAndPreviousSegment() throws {
+        var trip = Trip(id: UUID())
+        trip.apply(.begin(t))
+        let point = fix(2, 1)
+        trip.apply(.sample(point))
+        trip.apply(.mark(point))
+        func state(_ seconds: Double) -> LiveSnapshot {
+            trip.liveSnapshot(at: t.addingTimeInterval(seconds), latest: point, places: nil)
+        }
+        XCTAssertEqual(state(5).timerStart, t)
+        XCTAssertEqual(state(5).speed, 36)
+        XCTAssertTrue(state(5).canMark)
+        XCTAssertNil(state(12).speed)
+        trip.apply(.pause(t.addingTimeInterval(6)))
+        XCTAssertTrue(state(7).paused)
+        XCTAssertNil(state(7).accuracy)
+        XCTAssertEqual(state(8).elapsed, 6)
+        trip.apply(.resume(t.addingTimeInterval(9)))
+        XCTAssertEqual(state(10).timerStart, t.addingTimeInterval(3))
+        XCTAssertEqual(state(10).elapsed, 7)
+        XCTAssertFalse(state(10).canMark)
+        XCTAssertEqual(state(10).marks, 1)
+    }
+
+    func testLivePayloadOmitsCoordinatesAndBoundsRoute() throws {
+        var trip = Trip(id: UUID())
+        trip.apply(.begin(t))
+        let snapshot = trip.liveSnapshot(at: t, latest: fix(0, 1), places: nil)
+        XCTAssertNil(snapshot.route)
+        let encoded = try JSONEncoder().encode(snapshot)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["timerStart", "elapsed", "meters", "speed", "accuracy", "marks"])
+        let long = String(repeating: "山", count: 4000)
+        let named = trip.liveSnapshot(at: t, latest: nil, places: TripPlaces(start: long, end: "海"))
+        XCTAssertTrue(named.route?.hasSuffix(" → 海") == true)
+        XCTAssertLessThan(try JSONEncoder().encode(named).count, 1024)
+    }
+
     private func store() throws -> Journal {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }

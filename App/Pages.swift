@@ -232,6 +232,7 @@ struct SettingsPage: View {
     var body: some View {
         NavigationStack {
             List {
+                LiveSettings(live: r.live)
                 Section("地图显示") {
                     Button { maps.showSetup = true } label: {
                         HStack {
@@ -365,5 +366,34 @@ private struct AddressForm: View {
         }
         .onChange(of: server) { _, value in draft = value }
         .onChange(of: draft) { _, value in if value != server { saved = false } }
+    }
+}
+
+private struct LiveSettings: View {
+    @EnvironmentObject private var recorder: Recorder
+    @Environment(\.scenePhase) private var phase
+    @ObservedObject var live: LiveCoordinator
+
+    var body: some View {
+        Section {
+            Toggle("灵动岛与锁屏", isOn: $live.enabled)
+                .onChange(of: live.enabled) { _, on in
+                    live.checkAvailability()
+                    live.refresh(recorder, start: on)
+                }
+            if live.enabled {
+                Toggle("锁屏显示起终点", isOn: $live.showRoute)
+                    .onChange(of: live.showRoute) { _, _ in live.refresh(recorder) }
+                if let issue = live.issue {
+                    Text(issue).font(.footnote).foregroundStyle(.orange)
+                }
+            }
+        } header: {
+            Text("实时活动")
+        } footer: {
+            Text("记录时显示里程、时速和用时。开启起终点后，锁屏可能显示你填写的地点。关闭实时活动不影响定位。")
+        }
+        .onAppear { live.checkAvailability() }
+        .onChange(of: phase) { _, value in if value == .active { live.checkAvailability() } }
     }
 }
