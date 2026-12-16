@@ -80,6 +80,7 @@ struct HistoryPage: View {
 }
 
 struct TransferPage: View {
+    @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
     @EnvironmentObject private var r: Recorder
     var body: some View {
         NavigationStack {
@@ -93,7 +94,21 @@ struct TransferPage: View {
                         Image(systemName: "icloud.and.arrow.up").font(.system(size: 75, weight: .light)).foregroundStyle(Color.lime)
                     }.frame(height: 220)
                     Text("手动传输").font(.title.bold())
-                    Text("轨迹仅保存在本机，尚未连接途影服务器。").foregroundStyle(.secondary)
+                    Text("轨迹仅保存在本机。请导出 GPX 后手动导入途影。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 12) {
+                        NavigationLink {
+                            AddressEditor(current: server)
+                        } label: {
+                            ServerLabel(value: server)
+                        }.buttonStyle(.plain)
+                        if let address = SyncAddress.normalized(server), let url = URL(string: address) {
+                            Divider()
+                            Link(destination: url) {
+                                Label("在浏览器中打开途影", systemImage: "arrow.up.right.square")
+                            }
+                        }
+                    }.padding().background(Color.tile, in: RoundedRectangle(cornerRadius: 18))
                     if let item = r.history.first(where: { $0.meters >= 0.02 }) {
                         Button("导出最近行程 · \(km(item.meters)) km") { r.export(item) }.buttonStyle(ActionStyle())
                     }
@@ -115,6 +130,7 @@ struct SettingsPage: View {
     @EnvironmentObject private var r: Recorder
     @AppStorage("economy") private var economy = false
     @AppStorage("walking") private var walking = false
+    @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
 
     var body: some View {
         NavigationStack {
@@ -132,6 +148,15 @@ struct SettingsPage: View {
                 } header: { Text("轨迹记录") } footer: {
                     Text("下次开始或继续时生效。锁屏期间仍会定位，可能增加耗电。GPS 信号和系统调度会影响采样频率。")
                 }
+                Section {
+                    NavigationLink {
+                        AddressEditor(current: server)
+                    } label: {
+                        ServerLabel(value: server)
+                    }
+                } header: { Text("数据同步") } footer: {
+                    Text("地址保存在本机，可从「同步」页打开。使用内网地址时请先连接家庭网络或 VPN。")
+                }
                 Section("本地存储") {
                     LabeledContent("已保存行程", value: "\(r.history.count) 次")
                     Button { r.tab = 1 } label: { Label("管理并导出 GPX", systemImage: "square.and.arrow.up") }
@@ -144,10 +169,89 @@ struct SettingsPage: View {
                 HStack {
                     Spacer()
                     Image(systemName: "mountain.2").foregroundStyle(Color.lime)
-                    Text("途影轨迹  1.0").foregroundStyle(.secondary)
+                    Text("途影轨迹  " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")).foregroundStyle(.secondary)
                     Spacer()
                 }.listRowBackground(Color.clear)
             }.scrollContentBackground(.hidden).background(Color.ink).navigationTitle("系统设置")
+        }
+    }
+}
+
+private struct ServerLabel: View {
+    let value: String
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "server.rack").foregroundStyle(Color.lime)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("同步地址").foregroundStyle(.primary)
+                Text(verbatim: value).font(.footnote.monospaced()).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+        }.contentShape(Rectangle())
+    }
+}
+
+private struct AddressEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
+    @State private var draft: String
+    @FocusState private var editing: Bool
+
+    init(current: String) { _draft = State(initialValue: current) }
+
+    private var validAddress: String? { SyncAddress.normalized(draft) }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    TextField(SyncAddress.defaultValue, text: $draft)
+                        .accessibilityLabel("服务器地址")
+                        .font(.body.monospaced())
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($editing)
+                        .submitLabel(.done)
+                        .onSubmit { editing = false }
+                    if !draft.isEmpty {
+                        Button {
+                            draft = ""
+                            editing = true
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }.buttonStyle(.borderless).accessibilityLabel("清空地址")
+                    }
+                }
+                Button("恢复默认地址") {
+                    draft = SyncAddress.defaultValue
+                    editing = false
+                }.disabled(draft == SyncAddress.defaultValue)
+            } header: {
+                Text("途影服务器")
+            } footer: {
+                if validAddress == nil {
+                    Text("请输入完整的 HTTP 或 HTTPS 地址，检查主机名和端口。请勿包含账号、密码、查询参数或锚点。")
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("点击「保存」后生效。仅修改服务器地址，当前版本不会自动上传行程。")
+                }
+            }
+        }
+        .navigationTitle("同步地址")
+        .navigationBarTitleDisplayMode(.inline)
+        .scrollContentBackground(.hidden)
+        .background(Color.ink)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    guard let value = validAddress else { return }
+                    server = value
+                    dismiss()
+                }.disabled(validAddress == nil)
+            }
         }
     }
 }
