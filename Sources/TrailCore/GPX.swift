@@ -35,7 +35,7 @@ enum GPX {
         <gpx xmlns="http://www.topografix.com/GPX/1/1" xmlns:ty="urn:tuying:trail:1" version="1.1" creator="Tuying Trail">
 
         """
-        let open = "<trk><name>\(escaped(places.title))</name><trkseg>\n"
+        let open = "<trk><name>\(escaped(places.title))</name>"
         let close = "</trkseg></trk></gpx>\n"
         let divider = "</trkseg><trkseg>\n"
         var files = [Data]()
@@ -59,6 +59,20 @@ enum GPX {
                 data.append(contentsOf: xml(p, label: trip.labels[index] ?? "精彩标记", marker: true).utf8)
             }
             data.append(contentsOf: open.utf8)
+            let events = trip.cameraEvents.filter { e in
+                guard from == trip.segments.first?.first?.date || e.date >= from else { return false }
+                if end < last.count { return e.date < until }
+                return next.map { e.date < $0 } ?? true
+            }
+            if !events.isEmpty {
+                data.append(contentsOf: "<extensions>".utf8)
+                for e in events {
+                    let tag = "<ty:camera kind=\"\(e.kind.rawValue)\" time=\"\(formatter.string(from: e.date))\" elapsed=\"\(e.elapsed)\" mode=\"\(e.mode)\"/>"
+                    data.append(contentsOf: tag.utf8)
+                }
+                data.append(contentsOf: "</extensions>".utf8)
+            }
+            data.append(contentsOf: "<trkseg>\n".utf8)
             outer: for k in groups.indices {
                 if k != groups.startIndex { data.append(contentsOf: divider.utf8) }
                 let lo = k == groups.startIndex ? begin : 0

@@ -45,7 +45,7 @@ private struct TripLive: Widget {
             } compactLeading: {
                 HStack(spacing: 3) {
                     card.symbol
-                    Text(card.distance + " km").font(.system(size: 13, weight: .semibold))
+                    Text(context.state.camera ?? (card.distance + " km")).font(.system(size: 13, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.66)
                 }.foregroundStyle(card.tint)
             } compactTrailing: {
@@ -69,14 +69,16 @@ private struct TripCard {
     var distance: String { String(format: "%.1f", state.meters / 1000) }
     var tint: Color { state.paused ? .orange : (waiting || weak ? .yellow : lime) }
     private var statusText: String {
+        if state.waiting == true { return state.camera ?? "相机待命" }
         if state.paused { return "已暂停" }
+        if let camera = state.camera, !context.isStale { return camera + " · 记录中" }
         if context.isStale { return "等待更新" }
         if waiting { return "定位中" }
         return weak ? "信号弱" : "记录中"
     }
 
     var symbol: some View {
-        Image(systemName: state.paused ? "pause.fill" : "location.fill")
+        Image(systemName: state.waiting == true ? "video" : state.paused ? "pause.fill" : "location.fill")
             .font(.system(size: 12, weight: .bold)).foregroundStyle(tint)
             .accessibilityLabel(statusText)
     }
@@ -106,7 +108,7 @@ private struct TripCard {
             if let accuracy = state.accuracy, !context.isStale {
                 Text("GPS ±\(accuracy) m").monospacedDigit().fixedSize()
             } else {
-                Text(state.paused ? "定位已暂停" : "等待定位").fixedSize()
+                Text(state.waiting == true ? "等待录像" : state.paused ? "定位已暂停" : "等待定位").fixedSize()
             }
         }.font(.system(size: 12)).foregroundStyle(.white.opacity(0.82)).lineLimit(1)
     }
@@ -166,18 +168,20 @@ private struct TripCard {
 
     var controls: some View {
         HStack(spacing: 10) {
-            if state.paused {
+            if state.waiting == true {
+                Text("按相机录像键开始行程").foregroundStyle(lime)
+            } else if state.paused {
                 Button(intent: ResumeTrailIntent(id: id)) { primary }
             } else {
                 Button(intent: PauseTrailIntent(id: id)) { primary }
             }
-            Button(intent: MarkTrailIntent(id: id)) {
+            if state.waiting != true { Button(intent: MarkTrailIntent(id: id)) {
                 Label(state.marks == 0 ? "标记" : "标记 \(state.marks)", systemImage: "flag")
                     .frame(maxWidth: .infinity, minHeight: 36)
                     .foregroundStyle(.white)
                     .overlay(Capsule().strokeBorder(.white.opacity(0.85), lineWidth: 1))
             }.disabled(!state.canMark || context.isStale)
-                .opacity(state.canMark && !context.isStale ? 1 : 0.48)
+                .opacity(state.canMark && !context.isStale ? 1 : 0.48) }
         }.buttonStyle(.plain).font(.system(size: 15, weight: .semibold)).lineLimit(1)
     }
 }

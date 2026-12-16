@@ -9,6 +9,8 @@ struct LiveSnapshot: Codable, Hashable {
     let accuracy: Int?
     let marks: Int
     let route: String?
+    var camera: String? = nil
+    var waiting: Bool? = nil
 
     var paused: Bool { timerStart == nil }
     var canMark: Bool { !paused && accuracy != nil }

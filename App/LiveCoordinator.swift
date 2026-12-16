@@ -41,7 +41,7 @@ final class LiveCoordinator: ObservableObject {
     }
 
     func refresh(_ recorder: Recorder, start: Bool = false, sample: Bool = false) {
-        guard enabled, !recorder.blocked, let trip = recorder.trip else {
+        guard enabled, !recorder.blocked, let trip = recorder.trip ?? recorder.standby else {
             stop()
             return
         }
@@ -51,8 +51,10 @@ final class LiveCoordinator: ObservableObject {
         }
         guard session != nil || start else { return }
         let now = Date()
-        let state = trip.liveSnapshot(at: now, latest: recorder.latest,
+        var state = trip.liveSnapshot(at: now, latest: recorder.latest,
                                       places: showRoute ? recorder.namedTrips[trip.id] : nil)
+        state.camera = recorder.cameraStatus
+        if recorder.standby != nil { state.waiting = true }
         if sample && hadFix == state.canMark && now.timeIntervalSince(lastSent) < 5 { return }
         hadFix = state.canMark
         lastSent = now

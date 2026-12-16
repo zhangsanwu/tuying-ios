@@ -29,6 +29,7 @@ struct Fix: Codable, Equatable {
 }
 
 enum Entry: Codable {
+    case camera(CameraEvent)
     case label(Int, String)
     case begin(Date), sample(Fix), mark(Fix), pause(Date), resume(Date), end(Date)
 }
@@ -55,6 +56,7 @@ struct Trip {
     private(set) var labels: [Int: String] = [:]
     private(set) var markers: [Fix] = []
     private(set) var pointCount = 0
+    private(set) var cameraEvents: [CameraEvent] = []
     private var needsSegment = true
     init(id: UUID) { self.id = id }
     var active: Bool { since != nil }
@@ -118,6 +120,7 @@ struct Trip {
 
     mutating func apply(_ event: Entry) {
         switch event {
+        case .camera(let event): cameraEvents.append(event)
         case .begin(let t):
             started = t
             since = t

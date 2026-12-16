@@ -46,8 +46,8 @@ struct Journal {
         }
     }
 
-    func start(_ date: Date, places: TripPlaces = TripPlaces()) throws -> Trip {
-        var trip = Trip(id: UUID())
+    func start(_ date: Date, id: UUID = UUID(), places: TripPlaces = TripPlaces()) throws -> Trip {
+        var trip = Trip(id: id)
         let entry = Entry.begin(date)
         if !places.empty { try savePlaces(places, for: trip.id) }
         do {

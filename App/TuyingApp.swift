@@ -87,6 +87,7 @@ struct ActionStyle: ButtonStyle {
 struct RecordPage: View {
     @EnvironmentObject private var maps: MapSettings
     @EnvironmentObject private var r: Recorder
+    @State private var cameraSheet = false
     @State private var confirm = false
     @State private var namingMarks = false
     @State private var editingPlaces = false
@@ -100,6 +101,7 @@ struct RecordPage: View {
         if r.blocked { return "记录已中断" }
         if r.requesting { return "等待授权" }
         if r.denied { return "需要精确定位" }
+        if r.standby != nil { return r.cameraStatus ?? "待命" }
         if r.active { return r.latest == nil ? "定位中" : "记录中" }
         return r.trip == nil ? "准备出发" : "已暂停"
     }
@@ -124,6 +126,19 @@ struct RecordPage: View {
                             Image(systemName: "location").frame(width: 46, height: 46).background(.regularMaterial, in: Circle())
                         }.accessibilityLabel("回到当前位置").tint(.white).disabled(r.trip?.lastRecorded == nil)
                     }.padding()
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if !r.blocked && (r.trip == nil || r.linked) {
+                        Button { cameraSheet = true } label: {
+                            Label(r.standby != nil ? "联动设置" : (r.cameraStatus ?? "相机联动"),
+                                  systemImage: r.cameraStatus == "录像中" ? "video.fill" : "video")
+                                .font(.subheadline.bold()).padding(.horizontal, 14).frame(height: 44)
+                                .background(.regularMaterial, in: Capsule())
+                        }.padding(.leading, 14).padding(.bottom, 30).disabled(r.requesting)
+                    }
+                }
+                .sheet(isPresented: $cameraSheet) {
+                    CameraPanel(camera: r.camera).presentationDetents([.medium, .large])
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if r.active {
@@ -170,6 +185,8 @@ struct RecordPage: View {
                 }
                 if r.blocked {
                     Button("重试恢复") { r.restore() }.buttonStyle(ActionStyle())
+                } else if r.standby != nil {
+                    Button("退出待命") { r.camera.close() }.buttonStyle(ActionStyle(bright: false))
                 } else if r.active {
                     HStack(spacing: 12) {
                         Button { r.pause() } label: { Label("暂停", systemImage: "pause.fill") }.buttonStyle(ActionStyle())

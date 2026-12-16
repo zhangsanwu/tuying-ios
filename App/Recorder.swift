@@ -26,6 +26,56 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         if trip?.id.uuidString == pendingResume, !blocked, !active { request() }
     }
 
+    let camera = CameraLink()
+    @Published private(set) var standby: Trip?
+    @Published private(set) var cameraStatus: String?
+    var linked: Bool { cameraStatus != nil }
+
+    func arm() {
+        guard camera.ready, !camera.recording, !blocked, !requesting, trip == nil,
+              UIApplication.shared.applicationState == .active else { return }
+        standby = Trip(id: UUID())
+        cameraStatus = "相机待命"
+        request()
+    }
+
+    func cameraUnavailable() {
+        guard linked else { return }
+        cameraStatus = nil
+        if standby != nil {
+            standby = nil
+            stopGPS()
+            live.stop()
+        } else { live.refresh(self) }
+    }
+
+    func cameraEvent(_ event: CameraEvent) {
+        guard linked, !blocked, let storage else { return }
+        do {
+            switch event.kind {
+            case .start:
+                if let pending = standby {
+                    guard !requesting, !denied else {
+                        camera.close()
+                        message = "请先完成定位授权，再重新待命。"
+                        return
+                    }
+                    trip = try storage.start(event.date, id: pending.id, places: draft)
+                    if !draft.empty { namedTrips[pending.id] = draft }
+                    draft = TripPlaces()
+                    standby = nil
+                }
+                cameraStatus = "录像中"
+            case .stop: cameraStatus = "已停录"
+            case .lost: cameraStatus = "蓝牙断连"
+            case .restored:
+                cameraStatus = standby != nil ? "相机待命" : (camera.recording ? "录像中" : "已连接")
+            }
+            if trip != nil { try storage.append(.camera(event), to: &trip!) }
+            live.refresh(self)
+        } catch { fail(error) }
+    }
+
     private let gps = CLLocationManager()
     private var storage: Journal?
     private(set) var trip: Trip?
@@ -144,6 +194,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private func fail(_ error: Error) {
         stopGPS()
         blocked = true
+        if linked { camera.close() }
         live.stop()
         message = "已停止定位。\(error.localizedDescription) 请检查存储后重试恢复。"
     }
@@ -166,6 +217,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let notify = requesting || active
                 if active { pause() }
                 requesting = false
+                if standby != nil { camera.close() }
                 if notify { message = "记录路线需要精确位置，请在系统设置中开启。" }
                 return
             }
@@ -173,7 +225,9 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             requesting = false
             guard let storage, !blocked, !active else { return }
             do {
-                if trip == nil {
+                if standby != nil {
+                    // Keep the location session warm. Only a confirmed video starts a journal.
+                } else if trip == nil {
                     let newTrip = try storage.start(Date(), places: draft)
                     trip = newTrip
                     if !draft.empty {
@@ -195,6 +249,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 live.refresh(self, start: true)
             } catch { fail(error) }
         case .denied, .restricted:
+            if standby != nil { camera.close() }
             if active { pause() }
             denied = true
             if requesting { message = "未获得定位授权。请在系统设置中允许使用期间访问位置，并开启精确位置。" }
@@ -226,6 +281,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 queue(summary)
             }
             trip = nil
+            if linked { camera.close() }
             live.stop()
             tab = 1
         } catch { fail(error) }
@@ -257,6 +313,13 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { checkPermission() }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        if standby != nil {
+            if (error as? CLError)?.code != .locationUnknown {
+                camera.close()
+                message = "定位中断，已退出待命。"
+            }
+            return
+        }
         guard active else { return }
         if let reason = error as? CLError, reason.code == .locationUnknown {
             latest = nil

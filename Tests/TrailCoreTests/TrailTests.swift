@@ -8,6 +8,43 @@ final class TrailTests: XCTestCase {
         Fix(lat: 0, lon: lon, date: t.addingTimeInterval(offset), accuracy: 5, altitude: height, speed: 10)
     }
 
+    func testOsmoFrame() {
+        let bytes = Data([0xAA,0x1B,0,1,0,0,0,0,5,0,0x57,0xEE,0x1D,4,0,0,0x33,0xFF,10,1,0x47,0x39,0x36,0xF4,0xFA,0xE1,0xD0])
+        var parser = OsmoDecoder()
+        var corrupt = bytes
+        corrupt[16] ^= 1
+        XCTAssertTrue(parser.feed(corrupt + bytes.prefix(11)).isEmpty)
+        let decoded = parser.feed(bytes.dropFirst(11) + bytes)
+        XCTAssertEqual(decoded.count, 2)
+        XCTAssertEqual(decoded.first?.encode(), bytes)
+        XCTAssertFalse(decoded.first?.action5Allowed ?? true)
+    }
+
+    func testOnlyRunningVideoTriggersTrip() throws {
+        var detector = RecordingDetector()
+        for b: [UInt8] in [[5,3,0,0,0,1,0],[5,3,0,0,0,2,0],[1,5,0,0,0,3,0],[1,3,0,0,0,0,0]] {
+            XCTAssertNil(detector.update(b, now: t))
+        }
+        let start = try XCTUnwrap(detector.update([1,3,0,0,0,1,0],now:t))
+        XCTAssertEqual(start.kind, .start)
+        detector.disconnected()
+        XCTAssertNil(detector.update([1,3,0,0,0,0,0],now:t))
+        XCTAssertTrue(detector.recording)
+        let idle: [UInt8] = [1,1,0,0,0,0,0]
+        XCTAssertNil(detector.update(idle,now:t))
+        XCTAssertNil(detector.update(idle,now:t))
+        XCTAssertEqual(detector.update(idle,now:t)?.kind, .stop)
+        let j = try store()
+        var trip = try j.start(t)
+        try j.append(.camera(start),to:&trip)
+        try j.append(.sample(fix(1,0)),to:&trip)
+        try j.append(.sample(fix(2,0.0001)),to:&trip)
+        let read = try j.read(trip.id)
+        XCTAssertEqual(read.cameraEvents,[start])
+        let xml = String(decoding: try GPX.encode(read)[0], as: UTF8.self)
+        XCTAssertTrue(xml.contains("<ty:camera kind=\"start\" time=\"2023-11-14T22:13:20.000Z\" elapsed=\"1\" mode=\"1\"/></extensions><trkseg>"))
+    }
+
     func testLiveTimerIgnoresPausedTimeAndPreviousSegment() throws {
         var trip = Trip(id: UUID())
         trip.apply(.begin(t))

@@ -28,7 +28,8 @@
             <dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>
         </dict>
     </dict>
-    <key>UIBackgroundModes</key><array><string>location</string></array>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>用于连接你的 Action 5 Pro，接收录像状态并联动行程记录。</string>
+    <key>UIBackgroundModes</key><array><string>location</string><string>bluetooth-central</string></array>
     <key>UILaunchScreen</key><dict/>
     <key>UIApplicationSceneManifest</key><dict>
         <key>UIApplicationSupportsMultipleScenes</key><false/>
