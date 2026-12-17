@@ -2,6 +2,10 @@ name: Tuying iPhone
 on:
   workflow_dispatch:
     inputs:
+      preview:
+        type: boolean
+        description: "Only check the simulator UI using synthetic data"
+        default: false
       runner:
         description: "Mac build environment"
         type: choice
@@ -15,6 +19,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ !inputs.preview }}
     runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 35
     env:
@@ -76,25 +81,42 @@ jobs:
             SHA256.txt
           if-no-files-found: error
           retention-days: 7
+
+  preview:
+    if: ${{ inputs.preview }}
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'xcode-27' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare simulator app
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          bash prepare-maps.sh
+          xcodebuild -project Tuying.xcodeproj -scheme Tuying -derivedDataPath "$RUNNER_TEMP/Tuying" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -configuration Debug -destination 'generic/platform=iOS Simulator' build
       - name: Capture UI on a fresh simulator with synthetic data
-        continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 16
         run: |
           set -euo pipefail
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; phones=[p for k,v in json.load(sys.stdin)["devices"].items() if "iOS" in k for p in v if p["name"].startswith("iPhone")]; print(min(phones,key=lambda p:p["name"] not in ("iPhone 14 Pro","iPhone 15 Pro","iPhone 16")).get("udid"))')
+          echo "Booting $device"
           xcrun simctl bootstatus "$device" -b
+          echo "Installing app"
           xcrun simctl install "$device" "$RUNNER_TEMP/Tuying/Build/Products/Debug-iphonesimulator/Tuying.app"
           mkdir ui-check
           for page in record menu history detail sync settings; do
+            echo "Opening $page"
             SIMCTL_CHILD_TRAIL_CAPTURE=$page xcrun simctl launch --terminate-running-process "$device" app.tuying.trail
-            sleep 4
+            sleep 9
             xcrun simctl io "$device" screenshot "$RUNNER_TEMP/$page.png"
             sips -Z 1060 -s format jpeg -s formatOptions 86 "$RUNNER_TEMP/$page.png" --out "ui-check/$page.jpg"
           done
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: always()
         with:
           name: Simulator-UI
           path: ui-check/*.jpg
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 3
