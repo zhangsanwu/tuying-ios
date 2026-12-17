@@ -238,7 +238,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             #if DEBUG && targetEnvironment(simulator)
             if let page = ProcessInfo.processInfo.environment["TRAIL_CAPTURE"] {
                 journal = try Journal(root:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
-                tab = ["history":1,"detail":1,"sync":2,"settings":3][page] ?? 0
+                tab = ["history":1,"detail":1,"detailMenu":1,"sync":2,"settings":3][page] ?? 0
                 if tab == 1 {
                     let date = Date().addingTimeInterval(-1200)
                     var demo = try journal.start(date,places:TripPlaces(start:"滨江公园",end:"城市音乐厅"))

@@ -113,7 +113,7 @@ struct HistoryPage: View {
             .background(Color.ink).toolbar(.hidden,for:.navigationBar)
             #if DEBUG && targetEnvironment(simulator)
             .task {
-                if ProcessInfo.processInfo.environment["TRAIL_CAPTURE"] == "detail" { r.detailID = r.history.first?.id }
+                if ProcessInfo.processInfo.environment["TRAIL_CAPTURE"] == "detail" || ProcessInfo.processInfo.environment["TRAIL_CAPTURE"] == "detailMenu" { r.detailID = r.history.first?.id }
             }
             #endif
             .navigationDestination(item:$r.detailID) { id in
@@ -139,7 +139,7 @@ struct HistoryPage: View {
                     Text(km(total)).font(.system(size:36,weight:.bold,design:.rounded))
                     Text("km").foregroundStyle(.secondary)
                 }
-                Text("\(list.count) 次行程  ·  \(String(format:"%.1f",hours)) 小时").foregroundStyle(.secondary).font(.footnote)
+                Text("\(list.count) 次行程  ·  " + (hours > 0 && hours < 0.1 ? "\(max(1,Int(hours*60))) 分钟" : "\(String(format:"%.1f",hours)) 小时")).foregroundStyle(.secondary).font(.footnote)
             }
             Spacer()
             HStack(alignment:.bottom,spacing:5) {
@@ -250,6 +250,9 @@ private struct TripDetail:View {
         }.background(Color.ink).toolbar(.hidden,for:.navigationBar)
         .task(id:item.id) {
             do { trip = try await r.readTrip(item.id) } catch { failed = true }
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["TRAIL_CAPTURE"] == "detailMenu" { options() }
+            #endif
         }
         .sheet(isPresented:$editing) { PlaceEditor(tripID:item.id,current:places) }
     }

@@ -25,13 +25,16 @@ struct TuyingApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView(selection: $recorder.tab) {
-                RecordPage(camera: recorder.camera).toolbar(.hidden,for:.tabBar).tag(0)
-                HistoryPage().toolbar(.hidden,for:.tabBar).tag(1)
-                TransferPage().toolbar(.hidden,for:.tabBar).tag(2)
-                SettingsPage(camera:recorder.camera).toolbar(.hidden,for:.tabBar).tag(3)
+            VStack(spacing:0) {
+                TabView(selection: $recorder.tab) {
+                    RecordPage(camera: recorder.camera).toolbar(.hidden,for:.tabBar).tag(0)
+                    HistoryPage().toolbar(.hidden,for:.tabBar).tag(1)
+                    TransferPage().toolbar(.hidden,for:.tabBar).tag(2)
+                    SettingsPage(camera:recorder.camera).toolbar(.hidden,for:.tabBar).tag(3)
+                }
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                TrailTabs(selection:$recorder.tab).fixedSize(horizontal:false,vertical:true)
             }
-            .safeAreaInset(edge:.bottom,spacing:0) { TrailTabs(selection:$recorder.tab) }
             .accessibilityHidden(tray.visible)
             .overlay { TrayLayer(tray:tray) }
             .environmentObject(tray)
@@ -148,7 +151,7 @@ struct RecordPage: View {
             let compact = geo.size.height < 664
             ScrollView {
                 VStack(spacing:0) {
-                    map.frame(height:max(178,geo.size.height - (compact ? 343 : 399)))
+                    map.frame(height:max(178,geo.size.height - (compact ? 355 : 405)))
                     if let saved = r.justSaved {
                         savedView(saved)
                     } else {

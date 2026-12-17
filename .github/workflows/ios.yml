@@ -106,12 +106,18 @@ jobs:
           echo "Installing app"
           xcrun simctl install "$device" "$RUNNER_TEMP/Tuying/Build/Products/Debug-iphonesimulator/Tuying.app"
           mkdir ui-check
-          for page in record menu history detail sync settings; do
+          for page in record settings detailMenu menu history detail sync; do
             echo "Opening $page"
             SIMCTL_CHILD_TRAIL_CAPTURE=$page xcrun simctl launch --terminate-running-process "$device" app.tuying.trail
-            sleep 9
-            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/$page.png"
-            sips -Z 1060 -s format jpeg -s formatOptions 86 "$RUNNER_TEMP/$page.png" --out "ui-check/$page.jpg"
+            for attempt in 1 2 3 4; do
+              sleep 10
+              xcrun simctl io "$device" screenshot "$RUNNER_TEMP/$page.png"
+              sips -Z 1060 -s format jpeg -s formatOptions 86 "$RUNNER_TEMP/$page.png" --out "ui-check/$page.jpg"
+              # A blank simulator launch frame at this size is about 11 KB.
+              if [[ $(stat -f%z "ui-check/$page.jpg") -gt 20000 ]]; then break; fi
+              echo "Waiting for $page to render"
+            done
+            test "$(stat -f%z "ui-check/$page.jpg")" -gt 20000
           done
       - uses: actions/upload-artifact@v4
         if: always()
