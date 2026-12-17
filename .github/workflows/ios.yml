@@ -94,8 +94,8 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          bash prepare-maps.sh
-          xcodebuild -project Tuying.xcodeproj -scheme Tuying -derivedDataPath "$RUNNER_TEMP/Tuying" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -configuration Debug -destination 'generic/platform=iOS Simulator' build
+          # Simulator uses MapKit only. Skip the device-only AMap resource.
+          xcodebuild -project Tuying.xcodeproj -scheme Tuying -derivedDataPath "$RUNNER_TEMP/Tuying" EXCLUDED_SOURCE_FILE_NAMES=AMap.bundle CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -configuration Debug -destination 'generic/platform=iOS Simulator' build
       - name: Capture UI on a fresh simulator with synthetic data
         timeout-minutes: 16
         run: |
