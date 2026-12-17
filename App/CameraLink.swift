@@ -8,6 +8,10 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var status = "请打开相机并开启蓝牙。"
     @Published var ready = false
     @Published var recording = false
+    @Published private(set) var movie = MovieClock()
+    @Published private(set) var pairing: UInt16?
+    @Published private(set) var needsSettings = false
+    @Published private(set) var powerOff = false
     @Published var bound = UserDefaults.standard.string(forKey: "osmo.bound")
     private weak var owner: Recorder?
     @Published private(set) var reading: CameraReadout?
@@ -87,7 +91,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var reconnect: Task<Void,Never>?
     private var verified = false
     private var lost = false
-    private var scanning = false
+    @Published private(set) var scanning = false
     private var seq: UInt16 = 1
     // Sharing is opt-in for the current connection, including automatic reconnects.
     @Published private(set) var gpsSharing = false
@@ -200,6 +204,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        needsSettings = central.state == .unauthorized
+        powerOff = central.state == .poweredOff
         guard central.state == .poweredOn else {
             status = central.state == .unauthorized ? "请在系统设置中允许蓝牙" : "请开启蓝牙"
             connecting = false
@@ -313,7 +319,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard c.isNotifying else { close("无法订阅相机状态"); return }
         let known = bound == peripheral.identifier.uuidString
         let code = UInt16.random(in:1000...9999)
-        status = "请核对相机确认码 \(code)"
+        pairing = known ? nil : code
+        status = known ? "正在验证已绑定相机…" : "请在机身上核对确认码并同意连接"
         var body = Array(identity.prefix(4))
         body += [6]
         body += identity.suffix(6)
@@ -344,7 +351,9 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                     continue
                 }
                 guard frame.action5Allowed else { close("配对被拒绝或机型不匹配，请在相机端确认"); return }
+                pairing = nil
                 verified = true
+                status = "正在读取相机状态…"
                 send(0,25,32,Array(identity.prefix(4))+[0,0,0,0,0],ack:frame.sequence)
                 send(29,5,0,[3,20,0,0,0,0])
                 continue
@@ -379,7 +388,14 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 rejected = false
                 refreshGPS()
             }
-            if let event = detector.update(frame.body,now:Date()) {
+            let event = detector.update(frame.body,now:now)
+            if detector.recording && value.shooting && value.mode != .photo {
+                var next = movie
+                next.observe(seconds:value.elapsed,at:now)
+                if next != movie { movie = next }
+            }
+            if let event {
+                if event.kind == .stop { movie.stop(seconds:event.elapsed) }
                 recording = detector.recording
                 status = recording ? "录像中" : "已停录"
                 if event.kind == .start && sawIdle { owner?.physicalStart(event) }
@@ -402,8 +418,11 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         session = UUID()
         reading = nil
         sawIdle = false
-        if ready { owner?.cameraEvent(CameraEvent(kind:.lost,date:Date())) }
+        pairing = nil
+        movie.lost()
+        let hadConnection = ready
         ready = false
+        if hadConnection { owner?.cameraEvent(CameraEvent(kind:.lost,date:Date())) }
         verified = false
         writer = nil
         decoder = OsmoDecoder()
@@ -439,6 +458,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
         ready = false
         recording = false
+        pairing = nil
+        movie = MovieClock()
         verified = false
         lost = false
         writer = nil
@@ -459,74 +480,122 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 }
 
 
+
 struct CameraPanel: View {
     @ObservedObject var camera: CameraLink
     @EnvironmentObject private var recorder: Recorder
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var forget = false
+    @State private var disconnect = false
+
+    private var heading: String {
+        if camera.ready { return "相机联动" }
+        if camera.needsSettings { return "需要蓝牙权限" }
+        if camera.powerOff { return "蓝牙未开启" }
+        if camera.pairing != nil { return "首次连接" }
+        if camera.connecting { return recorder.linked ? "正在重连" : "连接相机" }
+        return "搜索附近相机"
+    }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Label(camera.status, systemImage: camera.ready ? "video.fill" : "video")
-                    if recorder.linked {
-                        Button(recorder.standby == nil ? "断开相机，继续手动行程" : "退出待命") {
-                            camera.close()
-                            dismiss()
-                        }
-                    } else if camera.ready {
-                        Button("断开连接") { camera.close() }
-                        Button(camera.recording ? "请先停录" : "锁屏前进入待命") {
-                            recorder.arm()
-                            dismiss()
-                        }.disabled(camera.recording)
-                    } else {
-                        Button("搜索附近相机") { camera.close(); camera.scan(recorder) }
-                        ForEach(camera.devices) { device in
-                            Button {
-                                camera.select(device.id)
-                            } label: {
-                                HStack {
-                                    Text(device.name)
-                                    Spacer()
-                                    if device.id.uuidString == camera.bound { Text("已绑定").foregroundStyle(.secondary) }
-                                    Image(systemName: "chevron.right")
-                                }
-                            }
-                        }
-                    }
-                } header: { Text("DJI Action 5 Pro · 实验功能") }
-                Section {
-                    Toggle("打开 App 自动连接已绑定相机", isOn: $camera.autoConnect)
-                    Toggle("开录后自动推送 GPS", isOn: $camera.pushOnRecord)
-                } footer: {
-                    Text("开录后向相机共享位置、速度、海拔和时间。停录后行程仍在记录时继续推送。原片可能带有位置。")
+        ScrollView {
+            VStack(spacing:18) {
+                HStack {
+                    Text(heading).font(.title2.bold())
+                    Spacer()
+                    Label("蓝牙", systemImage:"antenna.radiowaves.left.and.right").foregroundStyle(.secondary)
                 }
-                if recorder.linked {
-                    Section {
-                        Toggle("本次推送 GPS", isOn: Binding(
-                            get: { camera.gpsSharing }, set: { camera.shareGPS($0) }))
-                            .tint(.lime)
-                        if camera.gpsSharing {
-                            Label(camera.gpsStatus, systemImage: "location.fill")
-                                .font(.subheadline)
-                            Text("已提交蓝牙写入 \(camera.gpsCount) 次 · 相机是否保存需检查原片")
-                                .font(.caption).foregroundStyle(.secondary)
+                if camera.ready {
+                    connected
+                } else if let code = camera.pairing {
+                    Label("Action 5 Pro",systemImage:"camera.fill").font(.title3.bold())
+                    HStack(spacing:10) {
+                        ForEach(Array(String(code).enumerated()),id:\.offset) { _, digit in
+                            Text(String(digit)).font(.system(size:38,weight:.bold,design:.rounded))
+                                .frame(width:54,height:68).background(Color.tile,in:RoundedRectangle(cornerRadius:15))
                         }
-                    } footer: {
-                        Text("本次推送开关可临时调整当前行程。暂停行程或关闭推送即停发。手机仍独立记录轨迹。")
-                    }
+                    }.foregroundStyle(Color.lime).accessibilityElement(children:.combine)
+                    Text("请在相机上确认").font(.title3.bold())
+                    Text("两边的四位数字一致时，在机身上同意连接。").foregroundStyle(.secondary)
+                    Button("确认码不一致，重新搜索") { search() }.buttonStyle(ActionStyle(bright:false))
+                } else {
+                    discovery
                 }
-                Section {
-                    Text("连接后点开始录像，或保持 App 在前台按机身录像键。如果先锁屏再按机身键，请提前进入待命。待命会持续定位，增加耗电。")
-                    Text("停录、自动分段或蓝牙断开后行程继续。抵达后点结束行程。请勿强制关闭 App。")
-                    if camera.bound != nil && !recorder.linked {
-                        Button("解除本机绑定", role: .destructive) { camera.forget() }
-                    }
-                }.font(.footnote)
+                if !camera.ready {
+                    Button(recorder.linked ? "返回行程" : "取消") { dismiss() }.frame(minHeight:44)
+                }
+                if camera.bound != nil && !recorder.linked && !camera.connecting {
+                    Button("解除本机绑定",role:.destructive) { forget = true }.frame(minHeight:44)
+                }
+            }.padding(22)
+        }
+        .background(LinearGradient(colors:[.tile,.ink],startPoint:.top,endPoint:.bottom))
+        .presentationDragIndicator(.visible)
+        .onAppear { if !camera.ready && !camera.connecting && !camera.scanning { camera.scan(recorder) } }
+        .onDisappear { if !recorder.linked && !camera.ready && (camera.scanning || camera.connecting) { camera.close() } }
+        .confirmationDialog("下次连接时需重新核对确认码",isPresented:$forget,titleVisibility:.visible) {
+            Button("解除绑定",role:.destructive) { camera.forget() }
+        }
+        .confirmationDialog("断开不会让相机停止录像。已开始的行程将继续记录。",isPresented:$disconnect,titleVisibility:.visible) {
+            Button("断开连接",role:.destructive) { camera.close(); dismiss() }
+        }
+    }
+
+    private func search() { camera.close(); camera.scan(recorder) }
+
+    @ViewBuilder private var discovery: some View {
+        Image(systemName:"antenna.radiowaves.left.and.right").font(.largeTitle)
+            .foregroundStyle(Color.lime).frame(width:96,height:96)
+            .background(Color.lime.opacity(0.1),in:Circle()).overlay(Circle().stroke(Color.lime.opacity(0.3)))
+        Text(camera.status).multilineTextAlignment(.center)
+        if camera.needsSettings {
+            Button("前往设置") { if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) } }
+                .buttonStyle(ActionStyle())
+        } else if camera.powerOff {
+            Text("请在 iPhone 上开启蓝牙，再打开相机电源。").foregroundStyle(.secondary)
+        } else if camera.connecting {
+            ProgressView()
+            if recorder.active { Text("手机继续记录行程，等待相机确认状态。").font(.footnote) }
+        } else {
+            ForEach(camera.devices) { device in
+                Button { camera.select(device.id) } label: {
+                    HStack(spacing:14) {
+                        Image(systemName:"camera.fill").font(.title)
+                        VStack(alignment:.leading) {
+                            Text(device.name).font(.headline)
+                            Text(device.id.uuidString == camera.bound ? "已绑定 · 轻点重连" : "轻点配对").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName:"chevron.right")
+                    }.padding().background(Color.white.opacity(0.07),in:RoundedRectangle(cornerRadius:16))
+                }.buttonStyle(.plain)
             }
-            .navigationTitle("相机联动").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { dismiss() } }
-        }.onDisappear { if !recorder.linked && !camera.ready && !camera.connecting { camera.close() } }
+            if camera.scanning { ProgressView() } else { Button("重新搜索") { search() }.buttonStyle(ActionStyle()) }
+        }
+    }
+
+    @ViewBuilder private var connected: some View {
+        Label("Action 5 Pro",systemImage:"camera.fill").font(.title2.bold())
+        Label("已连接",systemImage:"checkmark").foregroundStyle(Color.lime)
+        LabeledContent("相机状态",value:camera.recording ? "录像中" : camera.status)
+        if let power = camera.reading?.battery { LabeledContent("电量",value:"\(power)%") }
+        Toggle("打开 App 自动连接",isOn:$camera.autoConnect)
+        Toggle("开录后自动推送 GPS",isOn:$camera.pushOnRecord)
+        if recorder.linked {
+            Toggle("本次推送 GPS",isOn:Binding(get:{ camera.gpsSharing },set:{ camera.shareGPS($0) }))
+            if camera.gpsSharing {
+                Text("\(camera.gpsStatus) · 已提交 \(camera.gpsCount) 次").font(.footnote)
+            }
+        }
+        Text("推送后原片可能包含位置。停录后行程仍在记录时继续推送，暂停行程即停止。锁屏前待命会持续定位，增加耗电。")
+            .font(.footnote).foregroundStyle(.secondary)
+        Button("返回记录页") { recorder.tab = 0; dismiss() }.buttonStyle(ActionStyle())
+        if recorder.standby != nil {
+            Button("退出待命") { recorder.cameraUnavailable(); dismiss() }.buttonStyle(ActionStyle(bright:false))
+        } else if recorder.trip == nil && !camera.recording {
+            Button("锁屏前进入待命") { recorder.arm(); dismiss() }.buttonStyle(ActionStyle(bright:false))
+        }
+        Button("断开连接",role:.destructive) { disconnect = true }.disabled(recorder.busy)
     }
 }

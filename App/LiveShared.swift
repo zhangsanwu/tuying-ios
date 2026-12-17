@@ -19,7 +19,8 @@ struct PauseTrailIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         #if !TRAIL_WIDGET
         let recorder = Recorder.shared
-        if recorder.trip?.id.uuidString == tripID, recorder.active {
+        if recorder.trip?.id.uuidString == tripID, recorder.active,
+           !recorder.busy, !recorder.camera.recording {
             recorder.pause()
             await recorder.live.waitForDelivery()
         }
@@ -65,6 +66,36 @@ struct ResumeTrailIntent: LiveActivityIntent {
         if recorder.trip?.id.uuidString == tripID, !recorder.active {
             recorder.resumeFromLive(tripID)
             await recorder.live.waitForDelivery()
+        }
+        #endif
+        return .result()
+    }
+}
+
+struct CameraTrailIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "控制行程相机"
+    static var isDiscoverable: Bool { false }
+    @Parameter(title: "行程") var tripID: String
+    @Parameter(title: "开始录像") var startVideo: Bool
+
+    init() {}
+    init(id:String, start:Bool) {
+        tripID = id
+        startVideo = start
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !TRAIL_WIDGET
+        let r = Recorder.shared
+        if r.trip?.id.uuidString == tripID, r.active, !r.busy,
+           r.camera.recording != startVideo {
+        let error = await r.runCamera(startVideo ? .start : .stop)
+        if r.trip?.id.uuidString == tripID {
+            r.live.cameraIssue = error == nil ? nil : "请在机身确认"
+            r.live.refresh(r)
+            await r.live.waitForDelivery()
+        }
         }
         #endif
         return .result()

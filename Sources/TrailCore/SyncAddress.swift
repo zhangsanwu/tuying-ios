@@ -66,6 +66,15 @@ struct TripOutbox: Codable {
 
 enum TripUploader {
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        let update: @Sendable (Double) -> Void
+        init(update: @escaping @Sendable (Double) -> Void) { self.update = update }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                        totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+            if totalBytesExpectedToSend > 0 {
+                update(Double(totalBytesSent)/Double(totalBytesExpectedToSend))
+            }
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest,
@@ -85,14 +94,16 @@ enum TripUploader {
         return request
     }
 
-    static func send(_ item: TripTransfer, storage: Journal) async throws {
+    static func send(_ item: TripTransfer, storage: Journal,
+                     progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
         struct Receipt: Decodable { let id: Int }
         let request = try request(item)
         let trip = try storage.read(item.id)
         let files = try GPX.encode(trip, places: storage.places(item.id))
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        for data in files {
+        for (index,data) in files.enumerated() {
+            let delegate = NoRedirect { part in progress((Double(index)+part)/Double(files.count)) }
+            let session = URLSession(configuration:.ephemeral,delegate:delegate,delegateQueue:nil)
+            defer { session.invalidateAndCancel() }
             try Task.checkCancellation()
             let (body, response) = try await session.upload(for: request, from: data)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),

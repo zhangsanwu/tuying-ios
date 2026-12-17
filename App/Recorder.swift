@@ -35,13 +35,18 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var physicalTrigger: CameraEvent?
 
     func opened() {
-        guard !blocked, trip == nil || linked else { return }
+        guard !blocked else { return }
         camera.reconnectBound(self)
     }
 
     // A camera that was already filming on connection does not start sharing location.
     func physicalStart(_ event: CameraEvent) {
         if linked { cameraEvent(event); return }
+        if active && !requesting {
+            cameraStatus = "已连接"
+            cameraEvent(event)
+            return
+        }
         guard !blocked, !requesting, trip == nil,
               UIApplication.shared.applicationState == .active else { return }
         physicalTrigger = event
@@ -72,6 +77,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     func cameraEvent(_ event: CameraEvent) {
         guard linked, !blocked, let storage else { return }
         do {
+            live.cameraIssue = nil
             switch event.kind {
             case .start:
                 if let pending = standby {
@@ -84,7 +90,9 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                     if !draft.empty { namedTrips[pending.id] = draft }
                     draft = TripPlaces()
                     standby = nil
-                    if !camera.gpsSharing { camera.shareGPS(camera.pushOnRecord) }
+                }
+                if active && !camera.gpsSharing && trip?.cameraEvents.contains(where: { $0.kind == .start }) != true {
+                    camera.shareGPS(camera.pushOnRecord)
                 }
                 cameraStatus = "录像中"
             case .stop: cameraStatus = "已停录"
@@ -133,11 +141,14 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
     @Published private(set) var sending: UUID?
     @Published private(set) var syncMessage = ""
+    @Published private(set) var transferProgress: Double = 0
+    @Published private(set) var lastUploadFailed = false
     private var upload: Task<Void, Never>?
     private var server: String { UserDefaults.standard.string(forKey: SyncAddress.key) ?? SyncAddress.defaultValue }
 
     func confirmServer(_ address: String?) {
         upload?.cancel()
+        lastUploadFailed = false
         outbox.confirmed = address
         syncMessage = ""
         sendWaiting()
@@ -147,6 +158,44 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard item.meters >= 0.02 else { return }
         outbox.enqueue(item.id, to: server)
         sendWaiting()
+    }
+
+    func sendOnce(_ summary:Summary, to address:String) {
+        guard address == server, upload == nil, summary.meters >= 0.02,
+              let storage, history.contains(where:{ $0.id == summary.id }) else { return }
+        let item = TripTransfer(id:summary.id,server:address)
+        guard !outbox.delivered.contains(item) else { return }
+        if outbox.confirmed == address { queue(summary); return }
+        upload = Task {
+            defer { sending = nil; upload = nil }
+            do {
+                try await transmit(item,storage:storage)
+                if !Task.isCancelled && address == server {
+                    outbox.waiting.removeAll { $0 == item }
+                    outbox.delivered.append(item)
+                    syncMessage = "行程已同步，本机保留原轨迹。"
+                }
+            } catch {
+                if !Task.isCancelled {
+                    lastUploadFailed = true
+                    syncMessage = "本次上传失败，请检查网络并手动重试。"
+                    message = syncMessage
+                }
+            }
+        }
+    }
+
+    private func transmit(_ item:TripTransfer,storage:Journal) async throws {
+        sending = item.id
+        transferProgress = 0
+        lastUploadFailed = false
+        syncMessage = ""
+        try await TripUploader.send(item,storage:storage) { [weak self] value in
+            Task { @MainActor in
+                guard let self, self.sending == item.id else { return }
+                self.transferProgress = min(1,max(self.transferProgress,value))
+            }
+        }
     }
 
     func sendWaiting() {
@@ -160,15 +209,15 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             for item in batch {
                 guard !Task.isCancelled, outbox.confirmed == server, address == server else { return }
                 guard outbox.waiting.contains(item) else { continue }
-                sending = item.id
                 do {
-                    try await TripUploader.send(item, storage: storage)
+                    try await transmit(item,storage:storage)
                     outbox.finish(item)
                 } catch {
                     if Task.isCancelled { return }
                     failed = true
                 }
             }
+            lastUploadFailed = failed
             syncMessage = failed ? "传输未完成，请检查 VPN 和服务器，将自动重试。" : "已传到行程管理，本机保留原轨迹。"
         }
     }
@@ -223,6 +272,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func request() {
         guard !active, !blocked, UIApplication.shared.applicationState == .active else { return }
+        justSaved = nil
         requesting = true
         if gps.authorizationStatus == .notDetermined {
             gps.requestWhenInUseAuthorization()
@@ -290,11 +340,12 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     func runCamera(_ action: CameraCommand) async -> String? {
         guard !busy, !blocked, !requesting else { return "请先完成当前操作" }
         guard camera.fresh else { return "请先连接相机，等待状态更新" }
+        live.cameraIssue = nil
         busy = true
         defer { busy = false }
         if action == .start {
             if camera.recording { return "相机已在录像" }
-            guard trip == nil || (active && linked) else { return "请先恢复联动行程或结束当前行程" }
+            guard trip == nil || active else { return "请先恢复行程" }
             if standby == nil && trip == nil {
                 guard UIApplication.shared.applicationState == .active else { return "请打开途影轨迹以开启定位" }
                 guard let reading = camera.reading, action.allowed(reading,recording:false) else {
@@ -327,7 +378,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func endJourney() async -> String? {
         guard !busy, trip != nil, !blocked else { return "当前无法结束行程" }
-        if linked {
+        if linked || (camera.ready && camera.recording) {
             guard camera.fresh else { return "暂时无法确认相机状态，行程已保留。请检查相机或选择仅保存行程。" }
             if camera.recording {
                 if let error = await runCamera(.stop) { return error + "，行程已保留" }
@@ -350,6 +401,14 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         catch { fail(error) }
     }
 
+    @Published var justSaved: Summary?
+    @Published var detailID: UUID?
+
+    func readTrip(_ id: UUID) async throws -> Trip {
+        guard let storage else { throw TrailError.conflict }
+        return try await Task.detached { try storage.read(id) }.value
+    }
+
     func finish() {
         guard let storage, trip != nil, !blocked else { return }
         stopGPS()
@@ -359,12 +418,13 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 try? storage.cache(completed)
                 let summary = completed.summary
                 history.insert(summary, at: 0)
+                justSaved = summary
                 queue(summary)
             }
             trip = nil
             if linked { camera.close() }
             live.stop()
-            tab = 1
+            tab = 0
         } catch { fail(error) }
     }
 
@@ -450,6 +510,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             outbox.remove(item.id)
             namedTrips[item.id] = nil
             history.removeAll { $0.id == item.id }
+            if justSaved?.id == item.id { justSaved = nil }
         } catch { message = error.localizedDescription }
     }
 

@@ -30,6 +30,7 @@ enum CaptureMode: UInt8, CaseIterable {
 struct CameraReadout: Equatable {
     let mode: CaptureMode?
     let state: UInt8
+    let elapsed: Int
     let battery: Int?
     let remaining: Int?
     let capacity: Int?
@@ -59,6 +60,7 @@ struct CameraReadout: Equatable {
         }
         mode = CaptureMode(rawValue:b[0])
         state = b[1]
+        elapsed = Int(b[5]) | (Int(b[6]) << 8)
         battery = b.count > 37 && b[37] <= 100 ? Int(b[37]) : nil
         heat = b.count > 30 && b[30] <= 3 ? Int(b[30]) : 0
         remaining = uint(23)
@@ -114,5 +116,34 @@ enum CameraCommand: Equatable {
         case .photo: return reading.mode == .photo && reading.shooting
         case .mode(let target): return !recording && reading.idle && reading.mode == target
         }
+    }
+}
+
+struct MovieClock: Equatable {
+    private(set) var start: Date?
+    private(set) var previous: Int?
+
+    mutating func observe(seconds: Int, at now: Date) {
+        let anchor = now.addingTimeInterval(-Double(seconds))
+        // Use the device counter. Avoid jitter during repeated notifications.
+        if let start, abs(anchor.timeIntervalSince(start)) < 1.25 { return }
+        start = anchor
+    }
+
+    mutating func stop(seconds: Int) {
+        previous = seconds
+        start = nil
+    }
+
+    mutating func lost() { start = nil }
+
+    func duration(at now: Date) -> Int {
+        start.map { max(0, Int(now.timeIntervalSince($0))) } ?? previous ?? 0
+    }
+
+    static func text(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        return s < 3600 ? String(format:"%02d:%02d",s/60,s%60)
+            : String(format:"%02d:%02d:%02d",s/3600,s/60%60,s%60)
     }
 }

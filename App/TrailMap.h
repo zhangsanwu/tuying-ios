@@ -16,6 +16,7 @@ FOUNDATION_EXPORT void TYStopMap(void);
            completed:(BOOL)completed
     NS_SWIFT_NAME(display(paths:marks:focus:reset:interactive:completed:));
 - (void)moveCursor:(nullable CLLocation *)focus reset:(NSInteger)reset NS_SWIFT_NAME(moveCursor(_:reset:));
+@property (nonatomic, copy, nullable) void (^onMark)(NSInteger index);
 - (void)detach;
 @end
 

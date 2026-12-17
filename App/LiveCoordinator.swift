@@ -4,6 +4,7 @@ import UIKit
 @MainActor
 final class LiveCoordinator: ObservableObject {
     private typealias Session = Activity<TrailAttributes>
+    var cameraIssue: String?
     private var session: Session?
     private var delivery: Task<Void, Never>?
     private var lastSent = Date.distantPast
@@ -54,7 +55,19 @@ final class LiveCoordinator: ObservableObject {
         var state = trip.liveSnapshot(at: now, latest: recorder.latest,
                                       places: showRoute ? recorder.namedTrips[trip.id] : nil)
         state.camera = recorder.cameraStatus
-        if recorder.linked { state.battery = recorder.camera.reading?.battery }
+        let camera = recorder.camera
+        let hasStatus = camera.fresh && recorder.cameraStatus != "蓝牙断连"
+        state.lostLink = !hasStatus && (recorder.linked || camera.connecting)
+        state.cameraIssue = cameraIssue
+        if hasStatus, let reading = camera.reading {
+            state.battery = reading.battery
+            if camera.recording {
+                state.movieStart = camera.movie.start
+            } else {
+                state.previousMovie = camera.movie.previous
+                state.canFilm = recorder.active && CameraCommand.start.allowed(reading, recording:false)
+            }
+        }
         if recorder.standby != nil { state.waiting = true }
         if sample && hadFix == state.canMark && now.timeIntervalSince(lastSent) < 5 { return }
         hadFix = state.canMark
@@ -83,6 +96,7 @@ final class LiveCoordinator: ObservableObject {
     func waitForDelivery() async { await delivery?.value }
 
     func stop() {
+        cameraIssue = nil
         guard let current = session else { return }
         session = nil
         let previous = delivery

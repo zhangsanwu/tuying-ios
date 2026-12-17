@@ -45,12 +45,12 @@ private struct TripLive: Widget {
             } compactLeading: {
                 HStack(spacing: 3) {
                     card.symbol
-                    Text(context.state.camera ?? (card.distance + " km")).font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1).minimumScaleFactor(0.66)
+                    Text(card.compactTitle).font(.system(size:13,weight:.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.72)
                 }.foregroundStyle(card.tint)
             } compactTrailing: {
-                card.timer(compact: true).font(.system(size: 14, weight: .semibold))
-                    .frame(width: 58, alignment: .trailing)
+                card.compactValue.font(.system(size:14,weight:.semibold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.65).frame(width:65,alignment:.trailing)
             } minimal: {
                 card.symbol
             }
@@ -67,38 +67,68 @@ private struct TripCard {
     private var waiting: Bool { context.isStale || state.accuracy == nil }
     private var weak: Bool { (state.accuracy ?? 0) > 30 }
     var distance: String { String(format: "%.1f", state.meters / 1000) }
-    var tint: Color { state.paused ? .orange : (waiting || weak ? .yellow : lime) }
-    private var statusText: String {
-        if state.waiting == true { return state.camera ?? "相机待命" }
-        if state.paused { return "已暂停" }
-        if let camera = state.camera, !context.isStale { return camera + " · 记录中" }
-        if context.isStale { return "等待更新" }
-        if waiting { return "定位中" }
-        return weak ? "信号弱" : "记录中"
+    private var lost: Bool { context.isStale || state.lostLink == true }
+    private var filming: Bool { state.movieStart != nil && !lost }
+    var tint: Color {
+        if lost || state.paused || weak || waiting { return .orange }
+        if filming { return .red }
+        return lime
+    }
+    var compactTitle: String {
+        if context.isStale { return "待更新" }
+        if state.lostLink == true { return "断连" }
+        if state.waiting == true { return "待命" }
+        if state.paused { return "暂停" }
+        if filming { return "录像" }
+        return waiting ? "定位中" : weak ? "弱定位" : "行程"
+    }
+
+    @ViewBuilder var compactValue: some View {
+        if lost { Text("待确认") }
+        else if state.waiting == true { Text("相机") }
+        else if let start = state.movieStart {
+            movieTimer(start)
+        } else if state.paused { timer(compact:true) }
+        else { Text(distance + " km") }
+    }
+
+    private func movieTimer(_ start:Date) -> some View {
+        Text(timerInterval:start...Date.distantFuture,countsDown:false,showsHours:Date().timeIntervalSince(start) >= 3600)
+            .monospacedDigit().multilineTextAlignment(.trailing).minimumScaleFactor(0.7)
     }
 
     var symbol: some View {
-        Image(systemName: state.waiting == true ? "video" : state.paused ? "pause.fill" : "location.fill")
-            .font(.system(size: 12, weight: .bold)).foregroundStyle(tint)
-            .accessibilityLabel(statusText)
+        Image(systemName:lost ? "antenna.radiowaves.left.and.right.slash" :
+                state.waiting == true ? "video" : state.paused ? "pause.fill" :
+                filming ? "video.fill" : waiting || weak ? "exclamationmark.circle" : "location.fill")
+            .font(.system(size:13,weight:.bold)).foregroundStyle(tint)
+            .accessibilityLabel(compactTitle)
     }
 
     var brand: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "mountain.2").foregroundStyle(lime)
+        HStack(spacing:5) {
+            Image(systemName:"mountain.2").foregroundStyle(lime)
             Text("途影轨迹")
-            if let power = state.battery, !context.isStale {
-                Text("\(power)%").font(.caption.monospacedDigit())
-                    .foregroundStyle(power <= 20 ? Color.orange : lime)
+            if let power = state.battery, !lost {
+                Text("\(power)%").font(.caption.monospacedDigit()).foregroundStyle(power <= 20 ? Color.orange : lime)
             }
-        }.font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+        }.font(.system(size:15,weight:.semibold)).foregroundStyle(.white).lineLimit(1)
     }
 
     var status: some View {
-        HStack(spacing: 5) {
-            Circle().frame(width: 7, height: 7)
-            Text(statusText)
-        }.font(.system(size: 14, weight: .medium)).foregroundStyle(tint)
+        HStack(spacing:4) {
+            if context.isStale { Text("等待更新") }
+            else if lost { Text("断连 · 录像未知") }
+            else if let issue = state.cameraIssue { Text(issue) }
+            else if state.waiting == true { Text("联动待命") }
+            else if let start = state.movieStart {
+                Text("● 录像中")
+                movieTimer(start).frame(width:65)
+            } else if state.paused { Text("行程暂停") }
+            else if let s = state.previousMovie {
+                Text("已停录 · 上段 " + (s < 3600 ? String(format:"%02d:%02d",s/60,s%60) : String(format:"%02d:%02d:%02d",s/3600,s/60%60,s%60)))
+            } else { Text(waiting ? "定位中" : weak ? "信号弱" : "行程记录中") }
+        }.foregroundStyle(tint).font(.system(size:14,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.74)
     }
 
     var details: some View {
@@ -160,12 +190,12 @@ private struct TripCard {
                 }
             }
             separator
-            metric("用时") { timer(compact: false) }
+            metric(state.paused ? "行程暂停" : "行程用时") { timer(compact: false) }
         }.foregroundStyle(.white)
     }
 
     private var primary: some View {
-        Label(state.paused ? "继续" : "暂停", systemImage: state.paused ? "play.fill" : "pause.fill")
+        Label(state.paused ? "恢复行程" : "暂停行程", systemImage: state.paused ? "play.fill" : "pause.fill")
             .frame(maxWidth: .infinity, minHeight: 36)
             .foregroundStyle(.black).background(lime, in: Capsule())
     }
@@ -174,10 +204,22 @@ private struct TripCard {
         HStack(spacing: 10) {
             if state.waiting == true {
                 Text("按相机录像键开始行程").foregroundStyle(lime)
+            } else if filming {
+                Button(intent:CameraTrailIntent(id:id,start:false)) {
+                    Label("停止录像",systemImage:"stop.fill")
+                        .frame(maxWidth:.infinity,minHeight:36)
+                        .foregroundStyle(Color(red:1,green:0.54,blue:0.55)).background(Color.red.opacity(0.24),in:Capsule())
+                }
             } else if state.paused {
                 Button(intent: ResumeTrailIntent(id: id)) { primary }
             } else {
-                Button(intent: PauseTrailIntent(id: id)) { primary }
+                Button(intent: PauseTrailIntent(id: id)) { primary }.disabled(lost)
+                if state.canFilm == true && !lost {
+                    Button(intent:CameraTrailIntent(id:id,start:true)) {
+                        Image(systemName:"video.fill").frame(width:42,height:36)
+                            .background(.white.opacity(0.15),in:Capsule())
+                    }.accessibilityLabel("开始录像")
+                }
             }
             if state.waiting != true { Button(intent: MarkTrailIntent(id: id)) {
                 Label(state.marks == 0 ? "标记" : "标记 \(state.marks)", systemImage: "flag")

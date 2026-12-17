@@ -12,6 +12,8 @@ struct TrackMap: View {
     var reset: Int = 0
     var interactive = false
     var completed = false
+    var selectedMark: Int? = nil
+    var onMark: ((Int) -> Void)? = nil
     @EnvironmentObject private var maps: MapSettings
 
     var body: some View {
@@ -20,7 +22,7 @@ struct TrackMap: View {
         #else
         if maps.usingAMap {
             NativeTrailMap(paths: paths, marks: marks, focus: focus, reset: reset,
-                           interactive: interactive, completed: completed)
+                           interactive: interactive, completed: completed, selectedMark:selectedMark, onMark:onMark)
                 .id(maps.generation)
         } else {
             systemMap
@@ -30,7 +32,7 @@ struct TrackMap: View {
 
     private var systemMap: some View {
         SystemTrackMap(paths: paths, marks: marks, focus: focus, reset: reset,
-                       interactive: interactive, completed: completed)
+                       interactive: interactive, completed: completed, selectedMark:selectedMark, onMark:onMark)
     }
 }
 
@@ -42,6 +44,8 @@ private struct NativeTrailMap: UIViewRepresentable {
     var reset: Int = 0
     var interactive = false
     var completed = false
+    var selectedMark: Int? = nil
+    var onMark: ((Int) -> Void)? = nil
 
     final class Coordinator {
         var paths: [[Fix]]?
@@ -54,6 +58,7 @@ private struct NativeTrailMap: UIViewRepresentable {
     func makeUIView(context: Context) -> TYTrailMap { TYTrailMap(frame: CGRect(x: 0, y: 0, width: 320, height: 180)) }
 
     func updateUIView(_ view: TYTrailMap, context: Context) {
+        view.onMark = { index in onMark?(Int(index)) }
         let previous = context.coordinator
         let geometryChanged = previous.paths != paths || previous.marks != marks
         guard geometryChanged || previous.focus != focus || previous.reset != reset else { return }
@@ -84,6 +89,8 @@ private struct SystemTrackMap: View {
     var reset: Int = 0
     var interactive = false
     var completed = false
+    var selectedMark: Int? = nil
+    var onMark: ((Int) -> Void)? = nil
     @State private var position: MapCameraPosition = .automatic
     @State private var following = true
 
@@ -102,10 +109,13 @@ private struct SystemTrackMap: View {
             }
             ForEach(marks.indices, id: \.self) { i in
                 Annotation("标记", coordinate: marks[i].coordinate) {
-                    Image(systemName: "flag.fill").foregroundStyle(.orange).shadow(radius: 3)
+                    Button { onMark?(i) } label: {
+                        Image(systemName:"flag.fill").foregroundStyle(selectedMark == i ? Color.lime : Color.orange)
+                            .padding(7).background(.black.opacity(0.65),in:Circle()).shadow(radius:3)
+                    }.buttonStyle(.plain).accessibilityLabel("标记 \(i+1)")
                 }.annotationTitles(.hidden)
             }
-            if let end = focus ?? paths.last?.last {
+            if let end = completed ? paths.last?.last : (focus ?? paths.last?.last) {
                 Annotation(completed ? "终点" : "当前位置", coordinate: end.coordinate) {
                     if interactive && !completed {
                         Image(systemName: "location.north.fill").font(.title3).foregroundStyle(Color.lime)
@@ -125,7 +135,8 @@ private struct SystemTrackMap: View {
     }
 
     func center() {
-        guard interactive, let focus else { return }
+        guard interactive else { return }
+        guard let focus else { if completed { position = .automatic }; return }
         position = .region(MKCoordinateRegion(center: focus.coordinate, latitudinalMeters: 1250, longitudinalMeters: 1250))
     }
 }

@@ -4,6 +4,24 @@ import XCTest
 
 final class TrailTests: XCTestCase {
     private let t = Date(timeIntervalSince1970: 1_700_000_000)
+    func testSeparateMovieAndTripClocks() throws {
+        let readout = try XCTUnwrap(CameraReadout([1,3,16,6,0,5,1]))
+        var movie = MovieClock()
+        movie.observe(seconds:readout.elapsed,at:t)
+        XCTAssertEqual(movie.duration(at:t),261)
+        movie.observe(seconds:261,at:t.addingTimeInterval(0.8))
+        XCTAssertEqual(movie.duration(at:t.addingTimeInterval(1)),262)
+        movie.stop(seconds:263)
+        XCTAssertEqual(movie.duration(at:t.addingTimeInterval(100)),263)
+        movie.observe(seconds:1,at:t.addingTimeInterval(200))
+        XCTAssertEqual(movie.duration(at:t.addingTimeInterval(200)),1)
+        movie.lost()
+        XCTAssertNil(movie.start)
+        XCTAssertEqual(movie.previous,263)
+        XCTAssertEqual(MovieClock.text(263),"04:23")
+        XCTAssertEqual(MovieClock.text(3765),"01:02:45")
+    }
+
     private func fix(_ offset: Double, _ lon: Double, _ height: Double? = nil) -> Fix {
         Fix(lat: 0, lon: lon, date: t.addingTimeInterval(offset), accuracy: 5, altitude: height, speed: 10)
     }

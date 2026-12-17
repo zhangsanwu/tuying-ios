@@ -124,13 +124,25 @@ static MAPointAnnotation *pin(CLLocation *fix, NSString *title) {
     CLLocation *last = paths.lastObject.lastObject;
     if (first) [_pins addObject:pin(first, @"起点")];
     if (completed && last) [_pins addObject:pin(last, @"终点")];
-    for (CLLocation *mark in marks) [_pins addObject:pin(mark, @"标记")];
+    NSInteger index = 0;
+    for (CLLocation *mark in marks) {
+        MAPointAnnotation *flag = pin(mark, @"标记");
+        flag.subtitle = [NSString stringWithFormat:@"%ld", (long)++index];
+        [_pins addObject:flag];
+    }
     if (_pins.count) [_map addAnnotations:_pins];
 
     [self moveCursor:focus reset:reset];
 }
 
 - (void)moveCursor:(CLLocation *)focus reset:(NSInteger)reset {
+    if (!_live && focus && (_reset != reset || !_focus)) {
+        _fitted = YES;
+        [_map setZoomLevel:16 animated:NO];
+        [_map setCenterCoordinate:projected(focus) animated:NO];
+    } else if (!_live && !focus && _focus) {
+        _fitted = NO;
+    }
     if (_reset != reset) {
         _reset = reset;
         _follow = YES;
@@ -190,6 +202,14 @@ static MAPointAnnotation *pin(CLLocation *fix, NSString *title) {
         }];
     }
     return view;
+}
+
+- (void)mapView:(MAMapView *)mapView didSelectAnnotationView:(MAAnnotationView *)view {
+    if (![view.annotation isKindOfClass:MAPointAnnotation.class]) return;
+    MAPointAnnotation *pin = (MAPointAnnotation *)view.annotation;
+    if (self.onMark && [pin.title isEqualToString:@"标记"] && pin.subtitle.integerValue > 0) {
+        self.onMark(pin.subtitle.integerValue - 1);
+    }
 }
 
 - (void)mapViewDidFailLoadingMap:(MAMapView *)mapView withError:(NSError *)error {

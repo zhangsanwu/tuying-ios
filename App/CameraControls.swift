@@ -5,120 +5,171 @@ struct CameraHeader: View {
     @ObservedObject var camera: CameraLink
     @Binding var showPanel: Bool
     @Binding var showModes: Bool
+    @Binding var showMenu: Bool
     @EnvironmentObject private var recorder: Recorder
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button { showPanel = true } label: {
-                Image(systemName: "camera.fill").font(.title2)
-                    .frame(width:54,height:44).background(Color.black.opacity(0.42),in: RoundedRectangle(cornerRadius:11))
-            }.accessibilityLabel("相机设置")
-            VStack(alignment: .leading, spacing: 5) {
+        VStack(spacing:0) {
+            HStack(spacing:8) {
                 Button { showPanel = true } label: {
-                    HStack {
-                        Text("Action 5 Pro").font(.headline)
-                        Spacer()
-                        if let battery = camera.reading?.battery {
-                            Image(systemName: "battery.75").foregroundStyle(battery <= 20 ? Color.orange : Color.lime)
-                            Text("\(battery)%").monospacedDigit()
+                    HStack(spacing:10) {
+                        Image(systemName:camera.ready ? "camera.fill" : "antenna.radiowaves.left.and.right")
+                            .font(.title3).frame(width:48,height:33)
+                            .background(Color.black.opacity(0.4),in:RoundedRectangle(cornerRadius:8))
+                        Text(camera.bound != nil || camera.ready ? "Action 5 Pro" : "连接大疆相机").font(.headline)
+                        Spacer(minLength:0)
+                        if camera.ready, let power = camera.reading?.battery {
+                            Image(systemName:power <= 20 ? "battery.25" : "battery.75")
+                                .foregroundStyle(power <= 20 ? Color.orange : .lime)
+                            Text("\(power)%").monospacedDigit()
+                        } else if !camera.ready {
+                            Text(camera.connecting ? "连接中" : "未连接").foregroundStyle(Color.lime).font(.subheadline)
                         }
-                        Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
-                    }
+                    }.contentShape(Rectangle())
                 }
-                HStack(spacing:12) {
+                Button { showMenu = true } label: {
+                    Image(systemName:"ellipsis").font(.headline).frame(width:44,height:44).contentShape(Rectangle())
+                }.disabled(recorder.busy || recorder.requesting).accessibilityLabel("行程操作")
+            }
+            if camera.ready {
+                HStack(spacing:16) {
                     let mode = camera.reading?.mode
                     Button { showModes = true } label: {
-                        HStack(spacing:6) {
+                        HStack(spacing:5) {
                             Image(systemName:mode?.icon ?? "video")
                             Text(mode?.name ?? "切换模式")
-                            if camera.canSwitch { Image(systemName:"chevron.down").font(.caption2.bold()) }
-                        }.padding(.horizontal,11).frame(height:30)
-                            .foregroundStyle(Color.black).background(Color.lime,in:Capsule())
+                            if camera.canSwitch { Image(systemName:"chevron.down").font(.caption.bold()) }
+                        }.padding(.horizontal,14).frame(height:31)
+                            .foregroundStyle(.black).background(Color.lime,in:Capsule()).frame(height:40)
                     }.disabled(!camera.canSwitch || recorder.busy)
-                    Text(camera.reading?.format ?? "重连中").foregroundStyle(.secondary)
-                }.font(.subheadline.weight(.medium))
+                    Divider().frame(height:18)
+                    Text(camera.reading?.format ?? "—").foregroundStyle(.secondary)
+                }.font(.subheadline.weight(.semibold))
             }
-        }.buttonStyle(.plain).lineLimit(1).minimumScaleFactor(0.72)
+        }.padding(.leading,22).padding(.trailing,12).padding(.top,4)
+            .buttonStyle(.plain).lineLimit(1).minimumScaleFactor(0.72)
     }
 }
 
 struct CaptureButtons: View {
     @ObservedObject var camera: CameraLink
-    @Binding var confirm: Bool
-    @Binding var places: Bool
+    let compact: Bool
+    @Binding var showPanel: Bool
     @EnvironmentObject private var r: Recorder
     @Environment(\.openURL) private var openURL
 
     private var photo: Bool { camera.reading?.mode == .photo }
-    private var action: CameraCommand { camera.recording ? .stop : (photo ? .photo : .start) }
+    private var filming: Bool { camera.ready && camera.recording }
+    private var action: CameraCommand { filming ? .stop : photo ? .photo : .start }
+    private var paused: Bool { r.trip != nil && !r.active }
     private var title: String {
         if let pending = camera.pending { return pending.label }
-        if !camera.ready { return "正在重连" }
-        if camera.recording { return "停止录像" }
+        if !camera.ready { return camera.connecting ? "查看连接" : "连接相机" }
+        if filming { return "停止录像" }
         if photo { return "拍照" }
-        return r.trip == nil ? "开始录像" : "继续录像"
+        return r.trip != nil && camera.movie.previous != nil ? "继续录像" : "开始录像"
     }
-    private var detail: String {
-        if !camera.ready { return "蓝牙断开，等待重连" }
+    private var hint: String {
+        if r.denied { return "点左侧前往设置，允许精确定位" }
+        if r.requesting { return "等待定位授权" }
+        if !camera.ready { return r.active ? "手机继续记录行程" : "请打开相机电源，也可仅记录行程" }
         if let warning = camera.reading?.warning { return warning }
-        if r.requesting { return "等待精确定位授权" }
-        if r.denied { return "请在设置中开启精确定位" }
-        if r.standby != nil { return "已待命 · 可按机身录像键" }
-        if !r.linked {
-            if camera.recording { return "相机已在录像，手机未记录行程" }
-            if photo { return "拍照不会启动行程" }
-            return camera.pushOnRecord ? "开录后自动记录行程并推送 GPS" : "开录后仅记录行程，不推送 GPS"
-        }
-        if !r.active { return "行程已暂停" }
-        if camera.gpsSharing { return camera.gpsStatus + " · 行程记录中" }
-        return "行程记录中 · 未推送 GPS"
+        if r.standby != nil { return "联动待命 · 按机身录像键即可开始" }
+        if paused { return "请先恢复行程" }
+        if photo { return "拍照不会启动行程" }
+        if filming && !r.active { return "手机尚未记录行程" }
+        if r.linked && camera.gpsSharing { return camera.gpsStatus }
+        if r.active { return "手机行程记录中" }
+        return "开录同步记录行程"
     }
     private var allowed: Bool {
-        guard let reading = camera.reading, camera.ready, !r.busy, !r.requesting else { return false }
-        if action == .start && (r.denied || (r.trip != nil && !r.active)) { return false }
+        guard !r.busy && !r.requesting else { return false }
+        guard camera.ready else { return true }
+        if action == .start && (r.denied || paused) { return false }
+        guard let reading = camera.reading else { return false }
         return action.allowed(reading,recording:camera.recording)
     }
-    var body: some View {
-        VStack(spacing: 8) {
-            Label(detail,systemImage:camera.reading?.warning == nil ? "location.fill" : "exclamationmark.triangle.fill")
-                .font(.footnote).foregroundStyle(camera.reading?.warning == nil ? Color.secondary : Color.orange)
-                .lineLimit(1).minimumScaleFactor(0.7)
-            HStack(spacing:10) {
-                Button { r.control(action) } label: {
-                    Label(title, systemImage:camera.recording ? "stop.fill" : (photo ? "camera.fill" : "circle.fill"))
-                        .font(.headline).frame(maxWidth:.infinity,minHeight:54)
-                        .foregroundStyle(camera.recording && camera.ready ? Color.white : Color.black)
-                        .background(camera.recording && camera.ready ? Color.red : Color.lime,in:RoundedRectangle(cornerRadius:18))
-                }.disabled(!allowed).opacity(allowed ? 1 : 0.52)
-                if r.active {
-                    Button { r.mark() } label: {
-                        let n = r.trip?.markers.count ?? 0
-                        Label(n == 0 ? "标记" : "标记 \(n)",systemImage:"flag")
-                    }.buttonStyle(ActionStyle(bright:false)).frame(maxWidth:120)
-                }
+
+    private func readout(_ now:Date) -> some View {
+        let known = camera.fresh
+        let stopped = known && !filming && !photo && camera.movie.previous != nil
+        let state = !known ? (r.linked || camera.ready ? "录像状态待确认" : "相机未连接") :
+            filming ? "录像中" : photo ? "拍照模式" : stopped ? "已停录" : r.active ? "未录像" : "相机就绪"
+        return VStack(spacing:3) {
+            HStack(spacing:7) {
+                Image(systemName:filming && known ? "circle.fill" : photo ? "camera" : "video")
+                    .foregroundStyle(filming && known ? Color.red : Color.white)
+                Text(state).font(.subheadline.bold())
+            }.padding(.horizontal,16).frame(height:31).background(.white.opacity(0.12),in:RoundedRectangle(cornerRadius:10))
+            if stopped { Text("上段录像").font(.caption).foregroundStyle(.secondary) }
+            if known && !photo {
+                Text(MovieClock.text(camera.movie.duration(at:now)))
+                    .font(.system(size:compact ? 37 : 46,weight:.heavy,design:.rounded)).monospacedDigit()
+            } else {
+                Text(camera.ready ? photo ? "单张拍摄" : "等待相机更新" : "连接相机后可遥控录像").font(.title3.bold())
             }
-            HStack(spacing:22) {
-                if r.trip != nil {
-                    if !camera.recording || !camera.ready {
-                        Button(r.active ? "暂停行程" : "继续记录") {
-                            if r.active { r.pause() } else { r.request() }
-                        }
-                    }
-                    Button("结束行程") { confirm = true }
-                } else if r.standby != nil {
-                    Button("退出待命") { r.cameraUnavailable() }
-                } else {
-                    Button("起点和终点") { places = true }
-                    Button("仅记录行程") { r.request() }.disabled(r.denied)
-                }
-                if r.denied {
-                    Button("定位设置") {
+            Text(hint).font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.72)
+        }.frame(height:compact ? 110 : 128)
+    }
+
+    var body: some View {
+        VStack(spacing:4) {
+            TimelineView(.periodic(from:.now,by:1)) { tick in readout(tick.date) }
+            HStack(alignment:.center,spacing:6) {
+                side(leftLabel,leftIcon,paused ? .lime : .white) {
+                    if r.denied {
                         if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) }
-                    }
-                }
-            }.font(.subheadline).foregroundStyle(.secondary).frame(minHeight:34)
-                .disabled(r.busy || r.requesting)
-        }.buttonStyle(.plain)
+                    } else if r.standby != nil { r.cameraUnavailable() }
+                    else if r.active { r.pause() }
+                    else { r.request() }
+                }.disabled(r.requesting || r.busy || (filming && r.active))
+                shutter
+                let count = r.trip?.markers.count ?? 0
+                side(count == 0 ? "标记" : "标记 \(count)","flag",.yellow) { r.mark() }
+                    .disabled(!r.active || r.latest == nil)
+            }.buttonStyle(.plain).padding(.horizontal,12)
+        }.padding(.bottom,10)
+    }
+
+    private var leftLabel:String {
+        if r.denied { return "定位设置" }
+        if r.standby != nil { return "退出待命" }
+        if r.active { return "暂停行程" }
+        return paused ? "恢复行程" : filming ? "开始行程" : "仅记行程"
+    }
+    private var leftIcon:String {
+        if r.denied { return "gearshape" }
+        if r.standby != nil { return "xmark" }
+        return r.active ? "pause.fill" : paused ? "play.fill" : "mappin.circle.fill"
+    }
+
+    private func side(_ label:String,_ symbol:String,_ color:Color,doAction:@escaping ()->Void) -> some View {
+        Button(action:doAction) {
+            VStack(spacing:8) {
+                Image(systemName:symbol).font(.system(size:28,weight:.semibold)).foregroundStyle(color)
+                    .frame(width:compact ? 64 : 76,height:compact ? 64 : 76)
+                    .background(.white.opacity(0.09),in:Circle()).overlay(Circle().stroke(.white.opacity(0.14)))
+                Text(label).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+            }.frame(maxWidth:.infinity)
+        }
+    }
+    private var shutter:some View {
+        let size: CGFloat = compact ? 98 : 117
+        let color:Color = !allowed ? .gray : filming ? .red : photo ? .white : .lime
+        return Button {
+            if camera.ready { r.control(action) } else { showPanel = true }
+        } label: {
+            VStack(spacing:6) {
+                ZStack {
+                    Circle().strokeBorder(color,lineWidth:5)
+                    Circle().fill(filming ? Color.black : color).padding(11)
+                    if filming { Circle().strokeBorder(color,lineWidth:4).padding(10) }
+                    Image(systemName:filming ? "stop.fill" : !camera.ready ? "antenna.radiowaves.left.and.right" : photo ? "camera.fill" : "video.fill")
+                        .font(.system(size:35,weight:.bold)).foregroundStyle(filming ? color : Color.black)
+                }.frame(width:size,height:size)
+                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+            }
+        }.disabled(!allowed)
     }
 }
 
