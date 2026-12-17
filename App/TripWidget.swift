@@ -15,18 +15,15 @@ private struct TripLive: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TrailAttributes.self) { context in
             let card = TripCard(context: context)
-            VStack(spacing: 7) {
-                HStack {
-                    card.brand
-                    Spacer()
-                    card.status
-                }
-                Rectangle().fill(.white.opacity(0.14)).frame(height: 1)
-                card.details
+            VStack(spacing: 4) {
+                HStack { card.brand; Spacer(); card.battery }
+                Rectangle().fill(.white.opacity(0.14)).frame(height:1)
+                card.summary
                 card.metrics
+                card.details
                 card.controls
             }
-            .padding(.horizontal, 16).padding(.vertical, 10)
+            .padding(.horizontal,16).padding(.vertical,7)
             .foregroundStyle(.white)
             .activityBackgroundTint(Color(red: 0.06, green: 0.09, blue: 0.11).opacity(0.88))
             .activitySystemActionForegroundColor(lime)
@@ -35,9 +32,10 @@ private struct TripLive: Widget {
             let card = TripCard(context: context)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { card.brand.padding(.leading, 6) }
-                DynamicIslandExpandedRegion(.trailing) { card.status.padding(.trailing, 6) }
+                DynamicIslandExpandedRegion(.trailing) { card.battery.padding(.trailing, 6) }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 7) {
+                        card.summary
                         card.metrics
                         card.controls
                     }.padding(.horizontal, 4).padding(.top, 4)
@@ -70,8 +68,10 @@ private struct TripCard {
     private var lost: Bool { context.isStale || state.lostLink == true }
     private var filming: Bool { state.movieStart != nil && !lost }
     var tint: Color {
-        if lost || state.paused || weak || waiting { return .orange }
+        if lost || state.paused { return .orange }
         if filming { return .red }
+        if state.waiting == true { return .white }
+        if weak || waiting || (state.battery ?? 100) <= 20 { return .orange }
         return lime
     }
     var compactTitle: String {
@@ -84,11 +84,13 @@ private struct TripCard {
     }
 
     @ViewBuilder var compactValue: some View {
-        if lost { Text("待确认") }
+        if context.isStale { Text("待确认") }
+        else if lost { Text(state.paused ? "已暂停" : "行程中") }
         else if state.waiting == true { Text("相机") }
         else if let start = state.movieStart {
             movieTimer(start)
         } else if state.paused { timer(compact:true) }
+        else if waiting || weak { Text("行程中") }
         else { Text(distance + " km") }
     }
 
@@ -100,7 +102,7 @@ private struct TripCard {
     var symbol: some View {
         Image(systemName:lost ? "antenna.radiowaves.left.and.right.slash" :
                 state.waiting == true ? "video" : state.paused ? "pause.fill" :
-                filming ? "video.fill" : waiting || weak ? "exclamationmark.circle" : "location.fill")
+                filming ? "video.fill" : waiting || weak ? "exclamationmark.circle" : state.previousMovie != nil ? "video" : "location")
             .font(.system(size:13,weight:.bold)).foregroundStyle(tint)
             .accessibilityLabel(compactTitle)
     }
@@ -109,10 +111,26 @@ private struct TripCard {
         HStack(spacing:5) {
             Image(systemName:"mountain.2").foregroundStyle(lime)
             Text("途影轨迹")
-            if let power = state.battery, !lost {
-                Text("\(power)%").font(.caption.monospacedDigit()).foregroundStyle(power <= 20 ? Color.orange : lime)
-            }
-        }.font(.system(size:15,weight:.semibold)).foregroundStyle(.white).lineLimit(1)
+        }.font(.system(size:13,weight:.semibold)).foregroundStyle(.white).lineLimit(1)
+    }
+
+    @ViewBuilder var battery:some View {
+        if let power = state.battery, !lost {
+            Label("\(power)%",systemImage:"video").font(.caption.monospacedDigit())
+                .foregroundStyle(power <= 20 ? Color.orange : .white)
+        } else if lost {
+            Image(systemName:"antenna.radiowaves.left.and.right.slash").foregroundStyle(.orange)
+        }
+    }
+
+    var summary:some View {
+        HStack(spacing:4) {
+            Label(state.waiting == true ? "联动待命" : state.paused ? "行程已暂停" : context.isStale ? "等待更新" : "行程记录中",
+                  systemImage:state.paused ? "pause.fill" : "location")
+                .font(.system(size:13,weight:.semibold)).foregroundStyle(state.paused || context.isStale ? Color.orange : lime)
+            Spacer(minLength:0)
+            status
+        }.lineLimit(1).minimumScaleFactor(0.7)
     }
 
     var status: some View {
@@ -120,15 +138,15 @@ private struct TripCard {
             if context.isStale { Text("等待更新") }
             else if lost { Text("断连 · 录像未知") }
             else if let issue = state.cameraIssue { Text(issue) }
-            else if state.waiting == true { Text("联动待命") }
+            else if state.waiting == true { Text("等待开录") }
             else if let start = state.movieStart {
                 Text("● 录像中")
                 movieTimer(start).frame(width:65)
-            } else if state.paused { Text("行程暂停") }
+            } else if state.paused { Text("定位已暂停") }
             else if let s = state.previousMovie {
                 Text("已停录 · 上段 " + (s < 3600 ? String(format:"%02d:%02d",s/60,s%60) : String(format:"%02d:%02d:%02d",s/3600,s/60%60,s%60)))
-            } else { Text(waiting ? "定位中" : weak ? "信号弱" : "行程记录中") }
-        }.foregroundStyle(tint).font(.system(size:14,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.74)
+            } else { Text(waiting ? "定位中" : weak ? "信号弱" : state.canFilm == true ? "未录像" : "仅记行程") }
+        }.foregroundStyle(weak || lost || filming || waiting ? tint : Color.white.opacity(0.82)).font(.system(size:14,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.74)
     }
 
     var details: some View {
@@ -136,7 +154,7 @@ private struct TripCard {
             if let route = state.route {
                 Text(route).truncationMode(.middle).privacySensitive()
             } else {
-                Label("已标记 \(state.marks) 个点", systemImage: "flag")
+                Label("已隐藏起终点",systemImage:"point.topleft.down.to.point.bottomright.curvepath")
             }
             Spacer(minLength: 0)
             if let accuracy = state.accuracy, !context.isStale {
@@ -176,19 +194,9 @@ private struct TripCard {
     var metrics: some View {
         let speed = waiting ? "—" : (state.speed.map { String(format: "%.0f", $0) } ?? "—")
         return HStack(spacing: 6) {
-            metric("里程") {
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(distance)
-                    Text("km").font(.system(size: 12))
-                }
-            }
+            metric("里程 km") { Text(distance) }
             separator
-            metric("时速") {
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(speed)
-                    Text("km/h").font(.system(size: 12))
-                }
-            }
+            metric("时速 km/h") { Text(speed) }
             separator
             metric(state.paused ? "行程暂停" : "行程用时") { timer(compact: false) }
         }.foregroundStyle(.white)
@@ -225,7 +233,7 @@ private struct TripCard {
                 Label(state.marks == 0 ? "标记" : "标记 \(state.marks)", systemImage: "flag")
                     .frame(maxWidth: .infinity, minHeight: 36)
                     .foregroundStyle(.white)
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.85), lineWidth: 1))
+                    .background(Color.white.opacity(0.13),in:Capsule())
             }.disabled(!state.canMark || context.isStale)
                 .opacity(state.canMark && !context.isStale ? 1 : 0.48) }
         }.buttonStyle(.plain).font(.system(size: 15, weight: .semibold)).lineLimit(1)

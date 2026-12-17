@@ -19,7 +19,7 @@ private enum TransferState: String {
         }
     }
     var badge: some View {
-        Label(rawValue,systemImage:icon).font(.caption.bold()).foregroundStyle(color)
+        Label(rawValue,systemImage:icon).labelStyle(.titleAndIcon).font(.caption.weight(.medium)).foregroundStyle(color)
             .padding(.horizontal,8).padding(.vertical,5).background(color.opacity(0.1),in:Capsule())
     }
 }
@@ -67,6 +67,15 @@ struct HistoryPage: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing:14) {
+                    HStack {
+                        Text("行程").font(.largeTitle.bold())
+                        Spacer()
+                        Button {
+                            searching.toggle()
+                            if searching { focused = true } else { query = "" }
+                        } label: { RoundTool(symbol:searching ? "xmark" : "magnifyingglass") }
+                        .accessibilityLabel(searching ? "取消搜索" : "搜索行程")
+                    }
                     if searching {
                         TextField("搜索起终点或日期",text:$query).focused($focused).textFieldStyle(.roundedBorder)
                     }
@@ -101,14 +110,12 @@ struct HistoryPage: View {
                 }.padding(.horizontal,17).padding(.vertical,12)
             }
             .scrollDismissesKeyboard(.immediately)
-            .background(Color.ink).navigationTitle("行程")
-            .toolbar {
-                Button {
-                    searching.toggle()
-                    if searching { focused = true } else { query = "" }
-                } label: { Image(systemName:searching ? "xmark" : "magnifyingglass") }
-                .accessibilityLabel(searching ? "取消搜索" : "搜索行程")
+            .background(Color.ink).toolbar(.hidden,for:.navigationBar)
+            #if DEBUG && targetEnvironment(simulator)
+            .task {
+                if ProcessInfo.processInfo.environment["TRAIL_CAPTURE"] == "detail" { r.detailID = r.history.first?.id }
             }
+            #endif
             .navigationDestination(item:$r.detailID) { id in
                 if let item = r.history.first(where: { $0.id == id }) { TripDetail(item:item) }
             }
@@ -127,7 +134,7 @@ struct HistoryPage: View {
         let sums = days.map { day in list.filter { cal.isDate($0.date,inSameDayAs:day) }.reduce(0.0) { $0+$1.meters } }
         return HStack {
             VStack(alignment:.leading,spacing:5) {
-                Text("本月行驶里程").font(.subheadline).foregroundStyle(.secondary)
+                Text("\(cal.component(.month,from:Date())) 月行驶里程").font(.subheadline).foregroundStyle(.secondary)
                 HStack(alignment:.firstTextBaseline) {
                     Text(km(total)).font(.system(size:36,weight:.bold,design:.rounded))
                     Text("km").foregroundStyle(.secondary)
@@ -137,7 +144,7 @@ struct HistoryPage: View {
             Spacer()
             HStack(alignment:.bottom,spacing:5) {
                 ForEach(sums.indices,id:\.self) { i in
-                    Capsule().fill(sums[i] > 0 ? Color.lime : Color.gray)
+                    Capsule().fill(LinearGradient(colors:sums[i] > 0 ? [Color.lime,Color.lime.opacity(0.42)] : [.gray,.gray],startPoint:.top,endPoint:.bottom))
                         .frame(width:7,height:CGFloat(4 + 64*sums[i]/max(1,sums.max() ?? 1)))
                 }
             }.accessibilityLabel("本月近十天里程")
@@ -178,9 +185,8 @@ private struct TripDetail:View {
     @State private var trip:Trip?
     @State private var selected:Int?
     @State private var editing = false
-    @State private var removing = false
+    @EnvironmentObject private var tray:ActionTray
     @State private var uploadTarget:String?
-    @State private var exporting = false
     @State private var reset = 0
     @State private var failed = false
     private var places:TripPlaces { r.namedTrips[item.id] ?? TripPlaces() }
@@ -194,15 +200,7 @@ private struct TripDetail:View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing:14) {
-                    if !item.preview.isEmpty {
-                        TrackMap(paths:item.preview,marks:trip?.markers ?? [],focus:focus,reset:reset,interactive:true,completed:true,selectedMark:selected,onMark:{ i in selected = i })
-                            .frame(height:246).id("map")
-                            .overlay(alignment:.topTrailing) {
-                                if selected != nil {
-                                    Button("全程") { selected = nil; reset += 1 }.padding(10).background(.regularMaterial,in:Capsule()).padding()
-                                }
-                            }
-                    }
+                    routeMap.id("map")
                     VStack(spacing:14) {
                         HStack {
                             Text(stamp(item.date)).font(.caption).foregroundStyle(.secondary)
@@ -210,17 +208,23 @@ private struct TripDetail:View {
                             Spacer()
                             Button { editing = true } label: { Label("编辑起终点",systemImage:"pencil").font(.footnote) }
                         }
-                        place(places.start,color:.lime,fallback:"起点未填写")
-                        place(places.end,color:.orange,fallback:"终点未填写")
+                        VStack(spacing:9) {
+                            place(places.start,color:.lime,fallback:"起点未填写")
+                            place(places.end,color:.orange,fallback:"终点未填写")
+                        }.background(alignment:.leading) {
+                            Rectangle().fill(.white.opacity(0.35)).frame(width:1,height:22).padding(.leading,4)
+                        }
                         HStack(spacing:2) {
                             metric("里程 km",km(item.meters))
+                            Divider().frame(height:36)
                             metric("行程用时",clock(item.seconds))
+                            Divider().frame(height:36)
                             metric("录像段数",trip.map { String($0.cameraEvents.filter { $0.kind == .start }.count) } ?? "—")
                         }.padding(.vertical,16).background(Color.tile,in:RoundedRectangle(cornerRadius:16))
                         HStack {
                             Text("精彩标记").font(.headline)
                             Spacer()
-                            Text("\(item.count) 个点 · \(item.marks) 个标记").foregroundStyle(.secondary).font(.footnote)
+                            Text("\(item.marks) 个").foregroundStyle(.secondary).font(.footnote)
                         }
                         if let trip {
                             ForEach(trip.markers.indices,id:\.self) { i in
@@ -231,9 +235,9 @@ private struct TripDetail:View {
                                 } label: {
                                     HStack {
                                         Image(systemName:"flag.fill").foregroundStyle(.yellow)
-                                        Text(trip.labels[i] ?? "标记 \(i+1)")
+                                        Text(trip.labels[i] ?? String(format:"标记 %02d",i+1))
                                         Spacer()
-                                        Text(trip.markers[i].date,style:.time).monospacedDigit()
+                                        Text(clock(trip.markerOffsets[i])).monospacedDigit()
                                     }.font(.subheadline).padding(12)
                                         .background(selected == i ? Color.lime.opacity(0.15) : Color.tile,in:RoundedRectangle(cornerRadius:12))
                                 }.buttonStyle(.plain)
@@ -243,33 +247,54 @@ private struct TripDetail:View {
                     }.padding(.horizontal,16)
                 }.padding(.bottom,20)
             }
-        }.background(Color.ink).navigationTitle("行程详情").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            Menu {
-                Button("编辑起终点") { editing = true }
-                Button("删除本机行程",role:.destructive) { removing = true }
-            } label: { Image(systemName:"ellipsis") }
-        }
+        }.background(Color.ink).toolbar(.hidden,for:.navigationBar)
         .task(id:item.id) {
             do { trip = try await r.readTrip(item.id) } catch { failed = true }
         }
         .sheet(isPresented:$editing) { PlaceEditor(tripID:item.id,current:places) }
-        .confirmationDialog("删除本机行程后无法恢复。",isPresented:$removing,titleVisibility:.visible) {
-            Button("确认删除",role:.destructive) {
-                r.remove(item)
-                if !r.history.contains(where:{ $0.id == item.id }) { dismiss() }
+    }
+
+    private var routeMap:some View {
+        ZStack(alignment:.top) {
+            if !item.preview.isEmpty {
+                TrackMap(paths:item.preview,marks:trip?.markers ?? [],focus:focus,reset:reset,interactive:true,completed:true,selectedMark:selected,onMark:{ i in selected = i })
+            } else {
+                Color.tile.overlay(Text("暂无有效位置"))
             }
-        }
+            HStack {
+                Button { dismiss() } label: { RoundTool(symbol:"chevron.left") }.accessibilityLabel("返回行程")
+                Spacer()
+                if selected != nil {
+                    Button("全程") { selected = nil; reset += 1 }
+                        .padding(10).background(Color.ink.opacity(0.88),in:Capsule())
+                }
+                Button { options() } label:{ RoundTool(symbol:"ellipsis") }.accessibilityLabel("行程操作")
+            }.padding(16)
+        }.frame(height:item.preview.isEmpty ? 132 : 249)
+    }
+
+    private func options() {
+        tray.show("行程操作",[
+            TrayItem("pencil","编辑起终点") { editing = true },
+            TrayItem("trash","删除本机行程",danger:true) {
+                tray.show("删除本机行程后无法恢复",[
+                    TrayItem("trash","确认删除",danger:true) {
+                        r.remove(item)
+                        if !r.history.contains(where:{ $0.id == item.id }) { dismiss() }
+                    }
+                ])
+            }
+        ])
     }
 
     private var actions:some View {
         HStack {
-            Button { exporting = true } label:{ Label("导出 GPX",systemImage:"square.and.arrow.up") }
+            Button {
+                var rows = [TrayItem("square.and.arrow.up","导出完整 GPX") { r.export(item) }]
+                if item.preview.count > 1 { rows.append(TrayItem("point.topleft.down.to.point.bottomright.curvepath","按行驶段导出") { r.export(item,separate:true) }) }
+                tray.show("导出 GPX",rows)
+            } label:{ Label("导出 GPX",systemImage:"square.and.arrow.up") }
                 .buttonStyle(ActionStyle(bright:false))
-                .confirmationDialog("导出行程",isPresented:$exporting) {
-                    Button("导出完整 GPX") { r.export(item) }
-                    if item.preview.count > 1 { Button("按行驶段导出") { r.export(item,separate:true) } }
-                }
             Button(state == .sent || state == .sending ? "查看同步" : "传至途影") {
                 if state == .sent || state == .sending { r.tab = 2 }
                 else { uploadTarget = server }
@@ -287,7 +312,7 @@ private struct TripDetail:View {
     }
     private func place(_ name:String,color:Color,fallback:String)->some View {
         HStack {
-            Circle().fill(color).frame(width:10,height:10)
+            Circle().strokeBorder(color,lineWidth:3).frame(width:10,height:10)
             Text(name.isEmpty ? fallback : name).font(.headline)
             Spacer()
         }
@@ -298,6 +323,7 @@ struct TransferPage:View {
     @EnvironmentObject private var r:Recorder
     @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
     @State private var confirming = false
+    @State private var picking = false
     private var automatic:Bool { r.outbox.confirmed == server }
     private var waiting:Int { r.outbox.waiting.filter { $0.server == server }.count }
     private var delivered:Int { r.outbox.delivered.filter { $0.server == server }.count }
@@ -311,16 +337,27 @@ struct TransferPage:View {
         if waiting > 0 { return "\(waiting) 条行程待同步" }
         return delivered > 0 ? "同步完成" : "暂无同步记录"
     }
-    private func pick() { r.detailID = nil; r.tab = 1 }
+    private func pick() { picking = true }
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing:16) {
+                    HStack {
+                        Text("同步").font(.largeTitle.bold())
+                        Spacer()
+                        NavigationLink { AddressEditor(current:server) } label:{
+                            HStack(spacing:5) {
+                                Circle().frame(width:7,height:7)
+                                Text(r.lastUploadFailed ? "同步失败" : r.sending != nil ? "同步中" : automatic ? "自动同步" : "手动同步")
+                                Image(systemName:"chevron.right")
+                            }.font(.footnote).foregroundStyle(r.lastUploadFailed ? Color.orange : .lime)
+                        }
+                    }
                     hero
                     VStack(spacing:14) {
-                        Toggle("行程结束后自动同步",isOn:Binding(get:{automatic},set:{ on in
+                        Toggle(isOn:Binding(get:{automatic},set:{ on in
                             if on { confirming = true } else { r.confirmServer(nil) }
-                        }))
+                        })) { Label("行程结束后自动同步",systemImage:"arrow.triangle.2.circlepath") }
                         Divider()
                         NavigationLink { AddressEditor(current:server) } label:{
                             HStack {
@@ -339,6 +376,7 @@ struct TransferPage:View {
                         Spacer()
                         Button("选择行程 ›") { pick() }.font(.subheadline)
                     }
+                    LazyVStack(spacing:0) {
                     ForEach(records) { item in
                         Button { r.detailID = item.id; r.tab = 1 } label: {
                             HStack(spacing:12) {
@@ -350,16 +388,18 @@ struct TransferPage:View {
                                 }
                                 Spacer()
                                 r.transfer(item.id,server).badge.fixedSize()
-                            }.padding(12).background(Color.tile,in:RoundedRectangle(cornerRadius:15))
+                            }.padding(12).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
+                    }.background(Color.tile,in:RoundedRectangle(cornerRadius:16))
                     if let item = r.history.first(where:{ $0.meters >= 0.02 }) {
                         Button("导出最近行程 GPX") { r.export(item) }.buttonStyle(ActionStyle(bright:false))
                     }
                     if let url = URL(string:server) { Link("打开途影网页",destination:url) }
                     Text("自动同步仅上传开启后保存的新行程。断网时保留队列，回到前台会重试。关闭后可在详情中单次上传。").font(.footnote).foregroundStyle(.secondary)
                 }.padding(17)
-            }.background(Color.ink).navigationTitle("同步")
+            }.background(Color.ink).toolbar(.hidden,for:.navigationBar)
+            .sheet(isPresented:$picking) { TransferPicker(server:server) }
             .alert("确认自动上传到此服务器？",isPresented:$confirming) {
                 Button("取消",role:.cancel) {}
                 Button("确认开启") { r.confirmServer(server) }
@@ -385,116 +425,182 @@ struct TransferPage:View {
                 ProgressView(value:r.transferProgress).tint(.lime)
                 Text("上传 \(Int(r.transferProgress * 100))%").font(.footnote).monospacedDigit()
             } else {
-                Button(waiting > 0 && automatic ? "立即重试" : "选择行程") {
+                Button(waiting > 0 && automatic ? (r.lastUploadFailed ? "立即重试" : "立即同步") : "选择行程", systemImage:"icloud.and.arrow.up") {
                     if waiting > 0 && automatic { r.sendWaiting() } else { pick() }
                 }.buttonStyle(ActionStyle())
             }
         }.padding().background(LinearGradient(colors:[Color.lime.opacity(0.09),.tile],startPoint:.top,endPoint:.bottom),in:RoundedRectangle(cornerRadius:21))
     }
 }
-struct SettingsPage: View {
-    @ObservedObject var camera:CameraLink
-    @State private var speech = false
-    @EnvironmentObject private var maps: MapSettings
-    @EnvironmentObject private var r: Recorder
-    @AppStorage("economy") private var economy = false
-    @AppStorage("walking") private var walking = false
-    @State private var showCamera = false
-    @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Button { showCamera = true } label: {
-                        HStack(spacing:14) {
-                            Image(systemName:"camera.fill").font(.title).foregroundStyle(.white)
-                                .frame(width:59,height:46).background(Color.black.opacity(0.4),in:RoundedRectangle(cornerRadius:12))
-                            VStack(alignment:.leading,spacing:5) {
-                                Text("Action 5 Pro").font(.title3.bold()).foregroundStyle(.white)
-                                Text(camera.ready ? "● 已连接" + (camera.reading?.battery.map { "  电量 \($0)%" } ?? "") : "点击连接")
-                                    .font(.subheadline)
-                            }
-                            Spacer()
-                            Image(systemName:"chevron.right").foregroundStyle(.secondary)
-                        }.padding(.vertical,7)
-                    }.sheet(isPresented:$showCamera) { CameraPanel(camera:camera) }
-                }
-                Section("相机与语音") {
-                    Toggle("打开 App 自动连接",isOn:$camera.autoConnect)
-                    Toggle("开录后推送 GPS",isOn:$camera.pushOnRecord)
-                    DisclosureGroup("Siri 语音控制",isExpanded:$speech) {
-                        Text("用途影轨迹开始录像\n用途影轨迹标记精彩片段\n让途影轨迹切换到超级夜景")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                Section("地图显示") {
-                    Button { maps.showSetup = true } label: {
-                        HStack {
-                            Label("高德地图", systemImage: "map").foregroundStyle(.white)
-                            Spacer()
-                            Text(maps.usingAMap ? "已启用" : "设置 iOS Key")
-                            Image(systemName: "chevron.right").font(.footnote)
-                        }
-                    }
-                }
-                Section {
-                    Picker(selection: $economy) {
-                        Text("高精度").tag(false)
-                        Text("约十米").tag(true)
-                    } label: { Label("定位精度", systemImage: "location") }
-                    Picker(selection: $walking) {
-                        Text("自驾").tag(false)
-                        Text("步行").tag(true)
-                    } label: { Label("活动类型", systemImage: "figure.walk") }
-                    LabeledContent("自动暂停", value: "关闭")
-                } header: { Text("轨迹记录") } footer: {
-                    Text("下次开始或继续时生效。锁屏期间仍会定位，可能增加耗电。GPS 信号和系统调度会影响采样频率。")
-                }
-                LiveSettings(live:r.live)
-                Section {
-                    NavigationLink { AddressEditor(current:server) } label: { ServerLabel(value:server) }
-                    if let address = SyncAddress.normalized(server), let url = URL(string: address) {
-                        Link(destination: url) {
-                            Label("在浏览器中打开途影", systemImage: "safari")
-                        }
-                    }
-                } header: { Text("数据同步") } footer: {
-                    Text("请到「同步」页开启自动上传。地点联想通过此地址查询，使用内网地址时请连接家庭网络或 VPN。")
-                }
-                Section("本地存储") {
-                    LabeledContent("已保存行程", value: "\(r.history.count) 次")
-                    Button { r.tab = 1 } label: { Label("管理并导出 GPX", systemImage: "square.and.arrow.up") }
-                    Button { r.tab = 2 } label: { Label("传到途影", systemImage: "arrow.up.circle") }
-                }
-                Section {
-                    Text("定位仅在你启动记录后使用。路线文件不参与云备份。卸载前请先导出需要保留的行程。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                } header: { Text("隐私") }
-                HStack {
-                    Spacer()
-                    Image(systemName: "mountain.2").foregroundStyle(Color.lime)
-                    Text("途影轨迹  " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")).foregroundStyle(.secondary)
-                    Spacer()
-                }.listRowBackground(Color.clear)
-            }.scrollContentBackground(.hidden).background(Color.ink).navigationTitle("设置")
-        }
+struct RoundTool:View {
+    let symbol:String
+    var body:some View {
+        Image(systemName:symbol).font(.system(size:17,weight:.medium)).foregroundStyle(.white)
+            .frame(width:42,height:42).background(Color(red:0.12,green:0.15,blue:0.18).opacity(0.94),in:Circle())
+            .overlay(Circle().stroke(.white.opacity(0.16))).frame(width:44,height:44)
     }
 }
 
-private struct ServerLabel: View {
-    let value: String
+private struct TransferPicker:View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var r:Recorder
+    @State private var selected:Summary?
+    let server:String
+    private var eligible:[Summary] {
+        r.history.filter { $0.meters >= 0.02 && r.transfer($0.id,server) != .sent }
+    }
+    var body:some View {
+        ScrollView {
+            VStack(spacing:12) {
+                HStack {
+                    Text("选择行程").font(.title2.bold())
+                    Spacer()
+                    Button("取消") { dismiss() }
+                }
+                if eligible.isEmpty { Text("没有可上传的新行程").padding(.vertical,36) }
+                ForEach(eligible) { item in
+                    Button { selected = item } label:{
+                        HStack {
+                            VStack(alignment:.leading,spacing:5) {
+                                Text(r.name(item)).font(.headline)
+                                Text("\(stamp(item.date)) · \(km(item.meters)) km").font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName:"icloud.and.arrow.up").foregroundStyle(Color.lime)
+                        }.padding().background(Color.tile,in:RoundedRectangle(cornerRadius:15))
+                    }.buttonStyle(.plain).disabled(r.sending != nil)
+                }
+            }.padding(20)
+        }.background(Color.ink).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+        .alert("确认上传至 \(server)？",isPresented:Binding(get:{selected != nil},set:{ if !$0 { selected = nil } }),presenting:selected) { item in
+            Button("取消",role:.cancel) {}
+            Button("确认上传") { r.sendOnce(item,to:server); dismiss() }
+        } message:{ item in Text("\(r.name(item)) 的完整 GPX 包含时间、位置、地名和标记。能访问免登录网页的人可以查看。") }
+    }
+}
 
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "server.rack").foregroundStyle(Color.lime)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("同步地址").foregroundStyle(.primary)
-                Text(verbatim: value).font(.footnote.monospaced()).foregroundStyle(.secondary)
-                    .lineLimit(2).truncationMode(.middle)
+struct SettingsPage: View {
+    @ObservedObject var camera:CameraLink
+    @EnvironmentObject private var maps:MapSettings
+    @EnvironmentObject private var r:Recorder
+    @EnvironmentObject private var tray:ActionTray
+    @AppStorage("economy") private var economy = false
+    @AppStorage("walking") private var walking = false
+    @State private var showCamera = false
+    @State private var info:InfoPanel?
+    @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
+
+    enum InfoPanel:String,Identifiable {
+        case privacy = "隐私与数据", voice = "Siri 语音控制"
+        var id:String { rawValue }
+    }
+    var body:some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:14) {
+                    HStack {
+                        Text("设置").font(.largeTitle.bold())
+                        Spacer()
+                        Button { info = .privacy } label:{ RoundTool(symbol:"checkmark.shield") }.accessibilityLabel("隐私与数据")
+                    }
+                    device
+                    group("相机与语音") {
+                        Toggle(isOn:$camera.autoConnect) { row("antenna.radiowaves.left.and.right","打开 App 自动连接") }
+                        Divider()
+                        Toggle(isOn:$camera.pushOnRecord) { row("location","开录后推送 GPS") }
+                        Divider()
+                        Button { info = .voice } label:{ row("waveform","Siri 语音控制","查看口令") }
+                    }
+                    group("地图与记录") {
+                        Button { maps.showSetup = true } label:{ row("map","地图显示",maps.usingAMap ? "高德地图" : "系统地图") }
+                        Divider()
+                        Button { tray.show("定位精度 · 下次开始或继续时生效",[
+                            TrayItem("location.fill","高精度") { economy = false },
+                            TrayItem("location.circle","约十米") { economy = true }
+                        ]) } label:{ row("location","定位精度",economy ? "约十米" : "高精度") }
+                        Divider()
+                        Button { tray.show("活动类型 · 下次开始或继续时生效",[
+                            TrayItem("car","自驾") { walking = false },
+                            TrayItem("figure.walk","步行") { walking = true }
+                        ]) } label:{ row(walking ? "figure.walk" : "car","活动类型",walking ? "步行" : "自驾") }
+                        Divider()
+                        LiveSettings(live:r.live)
+                    }
+                    group("同步与本机数据") {
+                        NavigationLink { AddressEditor(current:server) } label:{
+                            row("server.rack","同步地址",URL(string:server)?.host ?? server)
+                        }
+                        Divider()
+                        Button { r.tab = 2 } label:{ row("cloud","行程同步",r.outbox.confirmed == server ? "自动" : "手动") }
+                        Divider()
+                        Button { r.detailID = nil; r.tab = 1 } label:{ row("externaldrive","本机行程","\(r.history.count) 次") }
+                        if let address = SyncAddress.normalized(server),let url = URL(string:address) {
+                            Divider()
+                            Link(destination:url) { row("safari","打开途影网页","浏览器") }
+                        }
+                    }
+                    Text("途影轨迹  " + (Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""))
+                        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.vertical)
+                }.padding(.horizontal,18).padding(.vertical,12)
+            }.background(Color.ink).toolbar(.hidden,for:.navigationBar)
+            .sheet(isPresented:$showCamera) { CameraPanel(camera:camera) }
+            .sheet(item:$info) { panel in infoView(panel) }
+        }
+    }
+
+    private var device:some View {
+        Button { showCamera = true } label:{
+            HStack(spacing:14) {
+                CameraBadge().frame(width:67,height:43)
+                VStack(alignment:.leading,spacing:6) {
+                    Text("Action 5 Pro").font(.title3.bold())
+                    HStack {
+                        Text(camera.ready ? "● 已连接" : camera.connecting ? "连接中…" : "点击连接").foregroundStyle(Color.lime)
+                        if camera.ready,let battery = camera.reading?.battery { Text("电量 \(battery)%").foregroundStyle(.secondary) }
+                    }.font(.footnote)
+                }
+                Spacer()
+                Image(systemName:"chevron.right").foregroundStyle(.secondary)
+            }.padding(17).background(LinearGradient(colors:[Color(white:0.18),Color.tile],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:17))
+        }.buttonStyle(.plain)
+    }
+
+    private func row(_ icon:String,_ label:String,_ value:String? = nil) -> some View {
+        HStack(spacing:10) {
+            Image(systemName:icon).frame(width:20).foregroundStyle(.secondary)
+            Text(label)
+            if let value {
+                Spacer()
+                Text(value).font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
-        }.contentShape(Rectangle())
+        }.frame(minHeight:49).contentShape(Rectangle())
+    }
+
+    private func group<Rows:View>(_ title:String,@ViewBuilder rows:()->Rows) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(title).font(.footnote).foregroundStyle(.secondary)
+            VStack(spacing:0) { rows() }.buttonStyle(.plain).font(.subheadline.weight(.medium))
+                .padding(.horizontal,14).background(Color.tile,in:RoundedRectangle(cornerRadius:16))
+        }
+    }
+
+    private func infoView(_ panel:InfoPanel) -> some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:16) {
+                Text(panel.rawValue).font(.title2.bold())
+                if panel == .voice {
+                    ForEach(["用途影轨迹开始录像","用途影轨迹停止录像","用途影轨迹继续录像","用途影轨迹标记精彩片段","查询途影轨迹相机状态","让途影轨迹切换到超级夜景","用途影轨迹结束行程"],id:\.self) { phrase in
+                        Label(phrase,systemImage:"waveform").frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                } else {
+                    Text("授权后在记录页单次定位，仅显示地图。记录行程或联动待命会持续定位，锁屏后仍有耗电。")
+                    Text("推送 GPS 后原片可能包含位置。锁屏显示起终点时，他人可能看到地名。")
+                    Text("轨迹默认保存在本机。同步会发送完整 GPX 至所选服务器。地点联想也会使用此地址。卸载前请导出需要保留的行程。")
+                }
+                Button("完成") { info = nil }.buttonStyle(ActionStyle())
+            }.padding(22)
+        }.background(Color.ink).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
     }
 }
 
@@ -502,6 +608,7 @@ private struct AddressEditor: View {
     let current: String
     var body: some View {
         Form { AddressForm(current: current) }
+            .toolbar(.visible,for:.navigationBar)
             .navigationTitle("同步地址")
             .navigationBarTitleDisplayMode(.inline)
             .scrollContentBackground(.hidden)
@@ -571,23 +678,20 @@ private struct LiveSettings: View {
     @ObservedObject var live: LiveCoordinator
 
     var body: some View {
-        Section {
-            Toggle("灵动岛与锁屏", isOn: $live.enabled)
+        VStack(spacing:0) {
+            Toggle(isOn:$live.enabled) { Label("灵动岛与锁屏实时活动",systemImage:"rectangle.topthird.inset.filled") }.frame(minHeight:49)
                 .onChange(of: live.enabled) { _, on in
                     live.checkAvailability()
                     live.refresh(recorder, start: on)
                 }
             if live.enabled {
-                Toggle("锁屏显示起终点", isOn: $live.showRoute)
+                Divider()
+                Toggle(isOn:$live.showRoute) { Label("锁屏显示起终点",systemImage:"eye") }.frame(minHeight:49)
                     .onChange(of: live.showRoute) { _, _ in live.refresh(recorder) }
                 if let issue = live.issue {
                     Text(issue).font(.footnote).foregroundStyle(.orange)
                 }
             }
-        } header: {
-            Text("实时活动")
-        } footer: {
-            Text("记录时显示里程、时速和用时。开启起终点后，锁屏可能显示你填写的地点。关闭实时活动不影响定位。")
         }
         .onAppear { live.checkAvailability() }
         .onChange(of: phase) { _, value in if value == .active { live.checkAvailability() } }

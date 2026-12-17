@@ -76,3 +76,25 @@ jobs:
             SHA256.txt
           if-no-files-found: error
           retention-days: 7
+      - name: Capture UI on a fresh simulator with synthetic data
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; phones=[p for k,v in json.load(sys.stdin)["devices"].items() if "iOS" in k for p in v if p["name"].startswith("iPhone")]; print(min(phones,key=lambda p:p["name"] not in ("iPhone 14 Pro","iPhone 15 Pro","iPhone 16")).get("udid"))')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/Tuying/Build/Products/Debug-iphonesimulator/Tuying.app"
+          mkdir ui-check
+          for page in record menu history detail sync settings; do
+            SIMCTL_CHILD_TRAIL_CAPTURE=$page xcrun simctl launch --terminate-running-process "$device" app.tuying.trail
+            sleep 4
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/$page.png"
+            sips -Z 1060 -s format jpeg -s formatOptions 86 "$RUNNER_TEMP/$page.png" --out "ui-check/$page.jpg"
+          done
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Simulator-UI
+          path: ui-check/*.jpg
+          if-no-files-found: warn
+          retention-days: 3

@@ -13,10 +13,16 @@ struct CameraHeader: View {
             HStack(spacing:8) {
                 Button { showPanel = true } label: {
                     HStack(spacing:10) {
-                        Image(systemName:camera.ready ? "camera.fill" : "antenna.radiowaves.left.and.right")
-                            .font(.title3).frame(width:48,height:33)
-                            .background(Color.black.opacity(0.4),in:RoundedRectangle(cornerRadius:8))
-                        Text(camera.bound != nil || camera.ready ? "Action 5 Pro" : "连接大疆相机").font(.headline)
+                        if camera.ready {
+                            CameraBadge().frame(width:54,height:34)
+                            Text("Action 5 Pro").font(.headline)
+                        } else {
+                            BluetoothMark().stroke(.white.opacity(0.85),style:StrokeStyle(lineWidth:1.7,lineCap:.round,lineJoin:.round))
+                                .frame(width:14,height:22).frame(width:38,height:38)
+                                .background(.white.opacity(0.08),in:Circle())
+                            Text(camera.bound == nil ? "连接大疆相机" : "Action 5 Pro").font(.subheadline.bold())
+                            Image(systemName:"chevron.right").font(.caption)
+                        }
                         Spacer(minLength:0)
                         if camera.ready, let power = camera.reading?.battery {
                             Image(systemName:power <= 20 ? "battery.25" : "battery.75")
@@ -31,6 +37,8 @@ struct CameraHeader: View {
                     Image(systemName:"ellipsis").font(.headline).frame(width:44,height:44).contentShape(Rectangle())
                 }.disabled(recorder.busy || recorder.requesting).accessibilityLabel("行程操作")
             }
+            .padding(.leading,10).frame(height:camera.ready ? 42 : 58)
+            .background(camera.ready ? Color.clear : Color(red:0.106,green:0.15,blue:0.19),in:RoundedRectangle(cornerRadius:15))
             if camera.ready {
                 HStack(spacing:16) {
                     let mode = camera.reading?.mode
@@ -40,13 +48,13 @@ struct CameraHeader: View {
                             Text(mode?.name ?? "切换模式")
                             if camera.canSwitch { Image(systemName:"chevron.down").font(.caption.bold()) }
                         }.padding(.horizontal,14).frame(height:31)
-                            .foregroundStyle(.black).background(Color.lime,in:Capsule()).frame(height:40)
+                            .foregroundStyle(.black).background(Color.lime,in:Capsule()).frame(height:36)
                     }.disabled(!camera.canSwitch || recorder.busy)
                     Divider().frame(height:18)
                     Text(camera.reading?.format ?? "—").foregroundStyle(.secondary)
                 }.font(.subheadline.weight(.semibold))
             }
-        }.padding(.leading,22).padding(.trailing,12).padding(.top,4)
+        }.padding(.horizontal,14).padding(.top,camera.ready ? 0 : 8).frame(height:78,alignment:.top)
             .buttonStyle(.plain).lineLimit(1).minimumScaleFactor(0.72)
     }
 }
@@ -64,7 +72,7 @@ struct CaptureButtons: View {
     private var paused: Bool { r.trip != nil && !r.active }
     private var title: String {
         if let pending = camera.pending { return pending.label }
-        if !camera.ready { return camera.connecting ? "查看连接" : "连接相机" }
+        if !camera.ready { return camera.connecting ? "查看连接" : camera.bound == nil ? "连接相机" : "重新连接" }
         if filming { return "停止录像" }
         if photo { return "拍照" }
         return r.trip != nil && camera.movie.previous != nil ? "继续录像" : "开始录像"
@@ -72,7 +80,7 @@ struct CaptureButtons: View {
     private var hint: String {
         if r.denied { return "点左侧前往设置，允许精确定位" }
         if r.requesting { return "等待定位授权" }
-        if !camera.ready { return r.active ? "手机继续记录行程" : "请打开相机电源，也可仅记录行程" }
+        if !camera.ready { return r.active ? "手机继续记录行程" : camera.bound == nil ? "先打开相机电源，也可仅记录行程" : "请手动开机后重新连接" }
         if let warning = camera.reading?.warning { return warning }
         if r.standby != nil { return "联动待命 · 按机身录像键即可开始" }
         if paused { return "请先恢复行程" }
@@ -106,14 +114,14 @@ struct CaptureButtons: View {
                 Text(MovieClock.text(camera.movie.duration(at:now)))
                     .font(.system(size:compact ? 37 : 46,weight:.heavy,design:.rounded)).monospacedDigit()
             } else {
-                Text(camera.ready ? photo ? "单张拍摄" : "等待相机更新" : "连接相机后可遥控录像").font(.title3.bold())
+                Text(camera.ready ? photo ? "单张拍摄" : "等待相机更新" : camera.bound == nil ? "连接相机后可遥控录像" : "已绑定相机").font(.title3.bold())
             }
             Text(hint).font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.72)
-        }.frame(height:compact ? 110 : 128)
+        }.frame(height:compact ? 92 : 116)
     }
 
     var body: some View {
-        VStack(spacing:4) {
+        VStack(spacing:0) {
             TimelineView(.periodic(from:.now,by:1)) { tick in readout(tick.date) }
             HStack(alignment:.center,spacing:6) {
                 side(leftLabel,leftIcon,paused ? .lime : .white) {
@@ -128,7 +136,7 @@ struct CaptureButtons: View {
                 side(count == 0 ? "标记" : "标记 \(count)","flag",.yellow) { r.mark() }
                     .disabled(!r.active || r.latest == nil)
             }.buttonStyle(.plain).padding(.horizontal,12)
-        }.padding(.bottom,10)
+        }.padding(.bottom,6)
     }
 
     private var leftLabel:String {
@@ -146,7 +154,7 @@ struct CaptureButtons: View {
     private func side(_ label:String,_ symbol:String,_ color:Color,doAction:@escaping ()->Void) -> some View {
         Button(action:doAction) {
             VStack(spacing:8) {
-                Image(systemName:symbol).font(.system(size:28,weight:.semibold)).foregroundStyle(color)
+                Image(systemName:symbol).font(.system(size:27,weight:.semibold)).foregroundStyle(symbol == "flag" && !r.active ? Color.white : color)
                     .frame(width:compact ? 64 : 76,height:compact ? 64 : 76)
                     .background(.white.opacity(0.09),in:Circle()).overlay(Circle().stroke(.white.opacity(0.14)))
                 Text(label).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
@@ -154,18 +162,22 @@ struct CaptureButtons: View {
         }
     }
     private var shutter:some View {
-        let size: CGFloat = compact ? 98 : 117
+        let size: CGFloat = compact ? 96 : 119
         let color:Color = !allowed ? .gray : filming ? .red : photo ? .white : .lime
         return Button {
             if camera.ready { r.control(action) } else { showPanel = true }
         } label: {
-            VStack(spacing:6) {
+            VStack(spacing:5) {
                 ZStack {
-                    Circle().strokeBorder(color,lineWidth:5)
+                    Circle().strokeBorder(color,lineWidth:6)
                     Circle().fill(filming ? Color.black : color).padding(11)
                     if filming { Circle().strokeBorder(color,lineWidth:4).padding(10) }
-                    Image(systemName:filming ? "stop.fill" : !camera.ready ? "antenna.radiowaves.left.and.right" : photo ? "camera.fill" : "video.fill")
-                        .font(.system(size:35,weight:.bold)).foregroundStyle(filming ? color : Color.black)
+                    if !camera.ready {
+                        BluetoothMark().stroke(.black,style:StrokeStyle(lineWidth:4,lineCap:.round,lineJoin:.round)).frame(width:23,height:36)
+                    } else {
+                        Image(systemName:filming ? "stop.fill" : photo ? "camera.fill" : "video.fill")
+                            .font(.system(size:35,weight:.bold)).foregroundStyle(filming ? color : Color.black)
+                    }
                 }.frame(width:size,height:size)
                 Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
             }
@@ -229,5 +241,38 @@ struct ModePicker: View {
                 Button("完成") { dismiss() }.buttonStyle(ActionStyle()).disabled(r.busy)
             }.padding(20)
         }.buttonStyle(.plain).background(Color.ink).presentationDragIndicator(.visible)
+    }
+}
+
+struct BluetoothMark:Shape {
+    func path(in rect:CGRect) -> Path {
+        var p = Path()
+        p.move(to:CGPoint(x:0,y:rect.height*0.25))
+        p.addLine(to:CGPoint(x:rect.maxX,y:rect.height*0.76))
+        p.addLine(to:CGPoint(x:rect.midX,y:rect.maxY))
+        p.addLine(to:CGPoint(x:rect.midX,y:0))
+        p.addLine(to:CGPoint(x:rect.maxX,y:rect.height*0.24))
+        p.addLine(to:CGPoint(x:0,y:rect.height*0.75))
+        return p
+    }
+}
+
+struct CameraBadge:View {
+    var body:some View {
+        GeometryReader { geo in
+            let d = geo.size.height
+            HStack(spacing:1) {
+                RoundedRectangle(cornerRadius:3).fill(LinearGradient(colors:[.gray.opacity(0.45),.black],startPoint:.topLeading,endPoint:.bottomTrailing))
+                    .overlay(RoundedRectangle(cornerRadius:3).stroke(.white.opacity(0.13)))
+                    .padding(.vertical,d*0.12)
+                Circle().fill(RadialGradient(colors:[.indigo.opacity(0.5),.black,.gray.opacity(0.45),.black],center:.center,startRadius:0,endRadius:d*0.42))
+                    .frame(width:d*0.8,height:d*0.8)
+                    .overlay(Circle().stroke(.white.opacity(0.2)))
+                    .overlay(Circle().fill(.white.opacity(0.52)).frame(width:d*0.1).offset(x: -d*0.1,y: -d*0.11))
+            }.padding(.horizontal,4).frame(height:d)
+                .background(LinearGradient(colors:[Color(white:0.24),.black],startPoint:.top,endPoint:.bottom),in:RoundedRectangle(cornerRadius:7))
+                .overlay(RoundedRectangle(cornerRadius:7).stroke(.white.opacity(0.16)))
+                .shadow(radius:3)
+        }.accessibilityHidden(true)
     }
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreLocation
 
 extension Color {
     static let lime = Color(red: 0.83, green: 1, blue: 0.32)
@@ -16,6 +17,7 @@ func km(_ meters: Double) -> String { String(format: "%.1f", meters / 1000) }
 
 @main
 struct TuyingApp: App {
+    @StateObject private var tray = ActionTray()
     @StateObject private var maps = MapSettings()
     @StateObject private var recorder = Recorder.shared
     @Environment(\.scenePhase) private var phase
@@ -24,11 +26,16 @@ struct TuyingApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $recorder.tab) {
-                RecordPage(camera: recorder.camera).tabItem { Label("记录", systemImage: "location.fill") }.tag(0)
-                HistoryPage().tabItem { Label("行程", systemImage: "map") }.tag(1)
-                TransferPage().tabItem { Label("同步", systemImage: "cloud") }.tag(2)
-                SettingsPage(camera:recorder.camera).tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
+                RecordPage(camera: recorder.camera).toolbar(.hidden,for:.tabBar).tag(0)
+                HistoryPage().toolbar(.hidden,for:.tabBar).tag(1)
+                TransferPage().toolbar(.hidden,for:.tabBar).tag(2)
+                SettingsPage(camera:recorder.camera).toolbar(.hidden,for:.tabBar).tag(3)
             }
+            .safeAreaInset(edge:.bottom,spacing:0) { TrailTabs(selection:$recorder.tab) }
+            .accessibilityHidden(tray.visible)
+            .overlay { TrayLayer(tray:tray) }
+            .environmentObject(tray)
+            .onChange(of:recorder.tab) { _,_ in tray.close() }
             .preferredColorScheme(.dark)
             .tint(.lime)
             .environmentObject(recorder)
@@ -78,9 +85,9 @@ private struct ShareFiles: UIViewControllerRepresentable {
 struct ActionStyle: ButtonStyle {
     var bright = true
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline).frame(maxWidth: .infinity, minHeight: 54)
+        configuration.label.font(.system(size:16,weight:.semibold)).frame(maxWidth: .infinity, minHeight: 48)
             .foregroundStyle(bright ? Color.black : Color.white)
-            .background(bright ? Color.lime : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
+            .background(bright ? Color.lime : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 15))
             .opacity(configuration.isPressed ? 0.68 : 1)
     }
 }
@@ -100,7 +107,31 @@ struct RecordPage: View {
     }
     @Environment(\.openURL) private var openURL
 
+    @EnvironmentObject private var tray: ActionTray
+    @StateObject private var preview = PreviewLocation()
+    @Environment(\.scenePhase) private var phase
     @State private var showMenu = false
+
+    private var idle:Bool { r.trip == nil && r.justSaved == nil && r.standby == nil && !r.requesting && !r.blocked }
+    private func locate() {
+        if idle && r.tab == 0 && phase == .active { preview.refresh() }
+        else { preview.clear() }
+    }
+
+    private func options() {
+        var rows = [
+            TrayItem("mappin.and.ellipse","编辑起终点") { editingPlaces = true },
+            TrayItem("flag","精彩标记") { namingMarks = true },
+            TrayItem("antenna.radiowaves.left.and.right","相机连接") { cameraSheet = true },
+            TrayItem("gearshape","相机设置") { r.tab = 3 }
+        ]
+        if let trip = r.trip {
+            rows.append(TrayItem("stop.circle","结束行程",danger:true) {
+                if r.trip?.id == trip.id { confirm = true }
+            })
+        }
+        tray.show("行程操作", rows)
+    }
 
     private var tripLabel: String {
         if r.blocked { return "记录已中断" }
@@ -114,10 +145,10 @@ struct RecordPage: View {
 
     var body: some View {
         GeometryReader { geo in
-            let compact = geo.size.height < 660
+            let compact = geo.size.height < 664
             ScrollView {
                 VStack(spacing:0) {
-                    map.frame(height:max(190,geo.size.height - (compact ? 362 : 410)))
+                    map.frame(height:max(178,geo.size.height - (compact ? 343 : 399)))
                     if let saved = r.justSaved {
                         savedView(saved)
                     } else {
@@ -134,41 +165,46 @@ struct RecordPage: View {
             }.scrollBounceBehavior(.basedOnSize)
         }
         .background(LinearGradient(colors:[.tile,.ink],startPoint:.top,endPoint:.bottom))
+        .onAppear { locate() }
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            if ProcessInfo.processInfo.environment["TRAIL_CAPTURE"] == "menu" { options() }
+        }
+        #endif
+        .onChange(of:idle) { _,_ in locate() }
+        .onChange(of:phase) { _,_ in locate() }
+        .onChange(of:r.tab) { _,_ in locate() }
+        .onChange(of:showMenu) { _,open in
+            if open { showMenu = false; options() }
+        }
         .sheet(isPresented:$cameraSheet) {
-            CameraPanel(camera:camera).presentationDetents([.fraction(camera.ready ? 0.8 : 0.65),.large])
+            CameraPanel(camera:camera)
         }
         .sheet(isPresented:$showModes) { ModePicker(camera:camera).presentationDetents([.fraction(0.78),.large]) }
         .sheet(isPresented:$namingMarks) { MarkerNames() }
         .sheet(isPresented:$editingPlaces) { PlaceEditor(tripID:r.trip?.id,current:places) }
-        .confirmationDialog("行程操作",isPresented:$showMenu,titleVisibility:.visible) {
-            Button("编辑起终点") { editingPlaces = true }
-            if let trip = r.trip, !trip.markers.isEmpty {
-                Button("精彩标记 · \(trip.markers.count)") { namingMarks = true }
-            }
-            Button("相机设置") { cameraSheet = true }
-            if r.trip != nil {
-                Button("结束行程",role:.destructive) { confirm = true }
-            }
-            Button("取消",role:.cancel) {}
-        }
-        .confirmationDialog("结束本次行程？",isPresented:$confirm,titleVisibility:.visible) {
-            if (r.linked && !camera.fresh) || (!camera.fresh && camera.recording) {
-                Button("仅保存手机行程，请在机身确认录像状态") { r.finish() }
-            } else {
-                Button(camera.ready && camera.recording ? "停止录像并保存" : "结束并保存") {
+        .onChange(of:confirm) { _,open in
+            guard open, let id = r.trip?.id else { confirm = false; return }
+            confirm = false
+            var rows:[TrayItem] = []
+            if camera.fresh || (!r.linked && !camera.recording) {
+                rows.append(TrayItem("checkmark.circle",camera.ready && camera.recording ? "停止录像并保存" : "结束并保存",danger:true) {
+                    guard r.trip?.id == id else { return }
                     Task { if let error = await r.endJourney() { r.message = error } }
-                }
-                if r.linked && !camera.recording && camera.reading?.idle != true {
-                    Button("仅保存手机行程") { r.finish() }
-                }
+                })
             }
-            Button("取消",role:.cancel) {}
+            if (!camera.fresh && (r.linked || camera.recording)) || (r.linked && !camera.recording && camera.reading?.idle != true) {
+                rows.append(TrayItem("iphone","仅保存手机行程，请在机身确认录像状态") {
+                    if r.trip?.id == id && !r.busy { r.finish() }
+                })
+            }
+            tray.show("结束本次行程？",rows)
         }
     }
 
     private var map: some View {
         TrackMap(paths:r.justSaved?.preview ?? r.trip?.preview(maxPoints:1600) ?? [],
-                 marks:r.trip?.markers ?? [],focus:r.latest ?? r.trip?.lastRecorded,
+                 marks:r.trip?.markers ?? [],focus:r.latest ?? r.trip?.lastRecorded ?? (idle ? preview.fix : nil),
                  reset:r.recenter,interactive:true,completed:r.justSaved != nil)
             .id(r.justSaved?.id)
             .overlay(alignment:.top) {
@@ -184,16 +220,18 @@ struct RecordPage: View {
                                     .font(.system(size:31,weight:.bold,design:.rounded)).monospacedDigit()
                             }
                         }.padding(.horizontal,13).padding(.vertical,9)
-                            .background(Color.ink.opacity(0.84),in:RoundedRectangle(cornerRadius:21))
+                            .background(Color.tile.opacity(0.94),in:RoundedRectangle(cornerRadius:21))
                     }.buttonStyle(.plain).disabled(r.busy || r.requesting)
                     Spacer()
-                    Button { r.recenter += 1 } label: {
-                        Image(systemName:"location").frame(width:46,height:46).background(.regularMaterial,in:Circle())
-                    }.tint(.white).accessibilityLabel("回到当前位置").disabled(r.latest == nil && r.trip?.lastRecorded == nil)
+                    Button { if idle { preview.refresh(force:true) }; r.recenter += 1 } label: {
+                        Image(systemName:"location").frame(width:46,height:46).background(Color.ink.opacity(0.9),in:Circle()).overlay(Circle().stroke(.white.opacity(0.2)))
+                    }.tint(.white).accessibilityLabel("回到当前位置").disabled(!idle && r.latest == nil && r.trip?.lastRecorded == nil)
                 }.padding(14)
             }
             .overlay(alignment:.bottomTrailing) {
-                if r.active {
+                if idle && preview.fix == nil {
+                    Text(preview.note).font(.caption).padding(7).background(.black.opacity(0.68),in:Capsule()).padding(12)
+                } else if r.active {
                     TimelineView(.periodic(from:.now,by:2)) { tick in
                         let recent = r.latest.flatMap { tick.date.timeIntervalSince($0.date) < 10 ? $0 : nil }
                         Text(recent.map { "GPS ±\(Int(ceil($0.accuracy))) m" } ?? "等待定位")
@@ -206,12 +244,13 @@ struct RecordPage: View {
     private var instrumentBar: some View {
         TimelineView(.periodic(from:.now,by:1)) { tick in
             let recent = r.latest.flatMap { tick.date.timeIntervalSince($0.date) < 10 ? $0 : nil }
+            let display = recent ?? (idle ? preview.fix : nil)
             HStack(spacing:0) {
                 metric("road.lanes",km(r.trip?.meters ?? 0),"km")
                 Divider().frame(height:20)
-                metric("speedometer",recent?.speed.map { String(format:"%.0f",$0*3.6) } ?? "—","km/h")
+                metric("speedometer",display?.speed.map { String(format:"%.0f",$0*3.6) } ?? "—","km/h")
                 Divider().frame(height:20)
-                metric("mountain.2",recent?.altitude.map { String(format:"%.0f",$0) } ?? "—","m")
+                metric("mountain.2",display?.altitude.map { String(format:"%.0f",$0) } ?? "—","m")
             }.frame(height:48)
         }
     }
@@ -247,14 +286,17 @@ private struct MarkerNames: View {
     var body: some View {
         NavigationStack {
             List {
+                if recorder.trip?.markers.isEmpty != false {
+                    Text("暂无精彩标记，行程记录中可点旗帜添加。")
+                } else if recorder.active { Text("暂停行程后可编辑标记名称。") }
                 if let trip = recorder.trip {
                     ForEach(trip.markers.indices, id: \.self) { i in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(trip.markers[i].date, style: .time).font(.caption).foregroundStyle(.secondary)
+                            Text(clock(trip.markerOffsets[i])).font(.caption).foregroundStyle(.secondary)
                             TextField("精彩标记 \(i+1)", text: Binding(
                                 get: { names[i] ?? trip.labels[i] ?? "" },
                                 set: { names[i] = String($0.unicodeScalars.prefix(32)) }))
-                        }
+                        }.disabled(recorder.active)
                     }
                 }
             }
@@ -270,5 +312,148 @@ private struct MarkerNames: View {
                 }
             }
         }
+    }
+}
+
+struct TrayItem: Identifiable {
+    let id = UUID()
+    let icon:String
+    let title:String
+    let danger:Bool
+    let run:() -> Void
+    init(_ icon:String,_ title:String,danger:Bool = false,run:@escaping () -> Void) {
+        self.icon = icon
+        self.title = title
+        self.danger = danger
+        self.run = run
+    }
+}
+
+@MainActor final class ActionTray: ObservableObject {
+    @Published private(set) var rows:[TrayItem] = []
+    private(set) var title = ""
+    var visible:Bool { !rows.isEmpty }
+    func show(_ name:String,_ items:[TrayItem]) {
+        title = name
+        rows = items
+    }
+    func close() { rows = [] }
+}
+
+private struct TrayLayer: View {
+    @ObservedObject var tray:ActionTray
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    var body:some View {
+        GeometryReader { geo in
+            if tray.visible {
+                Color.black.opacity(0.52).ignoresSafeArea()
+                    .onTapGesture { tray.close() }.accessibilityHidden(true)
+                VStack(spacing:0) {
+                    Spacer(minLength:0)
+                    ViewThatFits(in:.vertical) {
+                        choices.fixedSize(horizontal:false,vertical:true)
+                        ScrollView { choices }
+                    }
+                    .background(LinearGradient(colors:[Color(red:0.145,green:0.161,blue:0.188),Color(red:0.075,green:0.094,blue:0.125)],startPoint:.top,endPoint:.bottom)
+                        .clipShape(UnevenRoundedRectangle(topLeadingRadius:30,topTrailingRadius:30))
+                        .ignoresSafeArea(edges:.bottom))
+                }.accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape) { tray.close() }
+                    .transition(reduce ? .opacity : .move(edge:.bottom))
+            }
+        }.allowsHitTesting(tray.visible)
+            .animation(reduce ? nil : .easeOut(duration:0.2),value:tray.visible)
+    }
+
+    private var choices:some View {
+        VStack(spacing:10) {
+            Capsule().fill(.white.opacity(0.32)).frame(width:42,height:5)
+            Text(tray.title).font(.title3.bold()).frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.vertical,9).accessibilityAddTraits(.isHeader)
+            ForEach(tray.rows) { row in
+                Button {
+                    tray.close()
+                    row.run()
+                } label: {
+                    HStack(spacing:13) {
+                        Image(systemName:row.icon).frame(width:23)
+                            .foregroundStyle(row.danger ? Color.red : .lime)
+                        Text(row.title).multilineTextAlignment(.leading)
+                        Spacer()
+                        if !row.danger { Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary) }
+                    }.padding(.horizontal,16).frame(minHeight:51)
+                        .foregroundStyle(row.danger ? Color.red : Color.white)
+                        .background(.white.opacity(0.065),in:RoundedRectangle(cornerRadius:14))
+                }
+            }
+            Button("取消") { tray.close() }.frame(maxWidth:.infinity,minHeight:50)
+        }.font(.body.weight(.medium)).buttonStyle(.plain).padding(.horizontal,20).padding(.vertical,12)
+    }
+}
+
+private struct TrailTabs: View {
+    @Binding var selection:Int
+    private let icons = ["location","map","cloud","gearshape"]
+    private let names = ["记录","行程","同步","设置"]
+    var body:some View {
+        HStack(spacing:0) {
+            ForEach(names.indices,id:\.self) { index in
+                let active = index == selection
+                Button { selection = index } label:{
+                    VStack(spacing:4) {
+                        Image(systemName:icons[index]).font(.system(size:20,weight:.medium))
+                        Text(names[index]).font(.caption.bold())
+                    }.frame(maxWidth:.infinity,minHeight:56)
+                        .foregroundStyle(active ? Color.lime : .white)
+                        .background(active ? Color.ink : Color.clear,in:Capsule())
+                        .contentShape(Rectangle())
+                }.accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }.buttonStyle(.plain).padding(3)
+            .background(LinearGradient(colors:[Color(white:0.18),.tile],startPoint:.leading,endPoint:.trailing),in:Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.25)))
+            .padding(.horizontal,11).padding(.vertical,4)
+            .background(Color.ink)
+    }
+}
+
+// A single foreground fix. This manager cannot append a trip or feed the camera.
+@MainActor private final class PreviewLocation:NSObject,ObservableObject,CLLocationManagerDelegate {
+    @Published private(set) var fix:Fix?
+    @Published private(set) var note = "尚未定位"
+    private var manager:CLLocationManager?
+    func clear() {
+        manager?.delegate = nil
+        manager?.stopUpdatingLocation()
+        manager = nil
+        fix = nil
+        note = "尚未定位"
+    }
+    func refresh(force:Bool = false) {
+        if !force && manager != nil { return }
+        clear()
+        let gps = CLLocationManager()
+        guard [.authorizedAlways,.authorizedWhenInUse].contains(gps.authorizationStatus) else {
+            note = "尚未授权定位"
+            return
+        }
+        manager = gps
+        gps.delegate = self
+        gps.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        note = "正在定位…"
+        gps.requestLocation()
+    }
+    func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]) {
+        guard self.manager === manager else { return }
+        clear()
+        guard let p = locations.last, p.horizontalAccuracy >= 0,
+              abs(p.timestamp.timeIntervalSinceNow) < 45 else { note = "点右上角重新定位"; return }
+        fix = Fix(lat:p.coordinate.latitude,lon:p.coordinate.longitude,date:p.timestamp,accuracy:p.horizontalAccuracy,
+                  altitude:p.verticalAccuracy >= 0 ? p.altitude : nil,speed:p.speed >= 0 ? p.speed : nil)
+    }
+    func locationManager(_ manager:CLLocationManager,didFailWithError error:Error) {
+        guard self.manager === manager else { return }
+        clear()
+        note = "定位失败，点右上角重试"
     }
 }

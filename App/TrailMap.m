@@ -90,7 +90,7 @@ static MAPointAnnotation *pin(CLLocation *fix, NSString *title) {
     } else if (!_live && _pins.count) {
         _fitted = YES;
         if (_lines.count) {
-            [_map showOverlays:_lines edgePadding:UIEdgeInsetsMake(24,28,28,28) animated:NO];
+            [_map showOverlays:_lines edgePadding:(_map.scrollEnabled ? UIEdgeInsetsMake(78,28,34,28) : UIEdgeInsetsMake(20,28,22,28)) animated:NO];
         } else {
             [_map showAnnotations:_pins edgePadding:UIEdgeInsetsMake(24,28,28,28) animated:NO];
         }
@@ -186,7 +186,20 @@ static MAPointAnnotation *pin(CLLocation *fix, NSString *title) {
     MAAnnotationView *view = [[MAAnnotationView alloc] initWithAnnotation:annotation reuseIdentifier:title];
     view.zIndex = current ? 10 : marked ? 5 : 1;
     view.canShowCallout = YES;
-    if (current || marked) {
+    if (marked) {
+        NSString *number = ((MAPointAnnotation *)annotation).subtitle;
+        UIGraphicsImageRenderer *flag = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(42,36)];
+        view.image = [flag imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [UIColor.systemYellowColor setFill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(3,1,36,20) cornerRadius:5] fill];
+            [[UIBezierPath bezierPathWithRect:CGRectMake(4,14,2,17)] fill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(1,26,8,8)] fill];
+            NSDictionary *attrs = @{NSFontAttributeName:[UIFont boldSystemFontOfSize:12], NSForegroundColorAttributeName:UIColor.blackColor};
+            CGSize size = [number sizeWithAttributes:attrs];
+            [number drawAtPoint:CGPointMake((42-size.width)/2, (22-size.height)/2) withAttributes:attrs];
+        }];
+        view.centerOffset = CGPointMake(16,-12);
+    } else if (current) {
         UIImageSymbolConfiguration *size = [UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightBold];
         UIImage *symbol = [UIImage systemImageNamed:current ? @"location.fill" : @"flag.fill" withConfiguration:size];
         view.image = [symbol imageWithTintColor:orange ? UIColor.systemOrangeColor : lime() renderingMode:UIImageRenderingModeAlwaysOriginal];
@@ -197,7 +210,7 @@ static MAPointAnnotation *pin(CLLocation *fix, NSString *title) {
         view.image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
             [UIColor.whiteColor setFill];
             [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0,0,16,16)] fill];
-            [(orange ? UIColor.systemOrangeColor : lime()) setFill];
+            [(orange ? UIColor.systemOrangeColor : UIColor.blackColor) setFill];
             [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(2,2,12,12)] fill];
         }];
     }

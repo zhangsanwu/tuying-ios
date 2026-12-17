@@ -500,16 +500,16 @@ struct CameraPanel: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing:18) {
+            VStack(spacing:14) {
                 HStack {
                     Text(heading).font(.title2.bold())
                     Spacer()
-                    Label("蓝牙", systemImage:"antenna.radiowaves.left.and.right").foregroundStyle(.secondary)
+                    HStack { BluetoothMark().stroke(.cyan,lineWidth:1.4).frame(width:10,height:16); Text("蓝牙").font(.footnote) }
                 }
                 if camera.ready {
                     connected
                 } else if let code = camera.pairing {
-                    Label("Action 5 Pro",systemImage:"camera.fill").font(.title3.bold())
+                    HStack { CameraBadge().frame(width:60,height:38); Text("Action 5 Pro").font(.title3.bold()) }
                     HStack(spacing:10) {
                         ForEach(Array(String(code).enumerated()),id:\.offset) { _, digit in
                             Text(String(digit)).font(.system(size:38,weight:.bold,design:.rounded))
@@ -532,6 +532,8 @@ struct CameraPanel: View {
         }
         .background(LinearGradient(colors:[.tile,.ink],startPoint:.top,endPoint:.bottom))
         .presentationDragIndicator(.visible)
+        .presentationDetents([.height(camera.ready ? 650 : camera.pairing != nil ? 505 : 460),.large])
+        .presentationCornerRadius(30)
         .onAppear { if !camera.ready && !camera.connecting && !camera.scanning { camera.scan(recorder) } }
         .onDisappear { if !recorder.linked && !camera.ready && (camera.scanning || camera.connecting) { camera.close() } }
         .confirmationDialog("下次连接时需重新核对确认码",isPresented:$forget,titleVisibility:.visible) {
@@ -545,8 +547,7 @@ struct CameraPanel: View {
     private func search() { camera.close(); camera.scan(recorder) }
 
     @ViewBuilder private var discovery: some View {
-        Image(systemName:"antenna.radiowaves.left.and.right").font(.largeTitle)
-            .foregroundStyle(Color.lime).frame(width:96,height:96)
+        BluetoothMark().stroke(Color.lime,style:StrokeStyle(lineWidth:3,lineCap:.round,lineJoin:.round)).frame(width:23,height:36).frame(width:96,height:96)
             .background(Color.lime.opacity(0.1),in:Circle()).overlay(Circle().stroke(Color.lime.opacity(0.3)))
         Text(camera.status).multilineTextAlignment(.center)
         if camera.needsSettings {
@@ -558,10 +559,13 @@ struct CameraPanel: View {
             ProgressView()
             if recorder.active { Text("手机继续记录行程，等待相机确认状态。").font(.footnote) }
         } else {
+            if !camera.devices.isEmpty {
+                Text("发现 \(camera.devices.count) 台相机").font(.footnote).frame(maxWidth:.infinity,alignment:.leading)
+            }
             ForEach(camera.devices) { device in
                 Button { camera.select(device.id) } label: {
                     HStack(spacing:14) {
-                        Image(systemName:"camera.fill").font(.title)
+                        CameraBadge().frame(width:55,height:35)
                         VStack(alignment:.leading) {
                             Text(device.name).font(.headline)
                             Text(device.id.uuidString == camera.bound ? "已绑定 · 轻点重连" : "轻点配对").font(.footnote).foregroundStyle(.secondary)
@@ -571,13 +575,13 @@ struct CameraPanel: View {
                     }.padding().background(Color.white.opacity(0.07),in:RoundedRectangle(cornerRadius:16))
                 }.buttonStyle(.plain)
             }
-            if camera.scanning { ProgressView() } else { Button("重新搜索") { search() }.buttonStyle(ActionStyle()) }
+            if camera.scanning { Button("没有找到我的相机，重新搜索") { search() } } else { Button("重新搜索") { search() }.buttonStyle(ActionStyle()) }
         }
     }
 
     @ViewBuilder private var connected: some View {
-        Label("Action 5 Pro",systemImage:"camera.fill").font(.title2.bold())
-        Label("已连接",systemImage:"checkmark").foregroundStyle(Color.lime)
+        HStack { CameraBadge().frame(width:60,height:38); Text("Action 5 Pro").font(.title3.bold()) }
+        Label("已连接",systemImage:"checkmark").font(.title3.bold()).foregroundStyle(Color.lime)
         LabeledContent("相机状态",value:camera.recording ? "录像中" : camera.status)
         if let power = camera.reading?.battery { LabeledContent("电量",value:"\(power)%") }
         Toggle("打开 App 自动连接",isOn:$camera.autoConnect)

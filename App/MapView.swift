@@ -104,14 +104,17 @@ private struct SystemTrackMap: View {
             }
             if let start = paths.first?.first {
                 Annotation("起点", coordinate: start.coordinate) {
-                    Circle().fill(completed ? Color.lime : Color.black).frame(width: 12, height: 12).overlay(Circle().stroke(.white, lineWidth: 3))
+                    Circle().fill(Color.black).frame(width: 12, height: 12).overlay(Circle().stroke(.white, lineWidth: 3))
                 }.annotationTitles(.hidden)
             }
             ForEach(marks.indices, id: \.self) { i in
                 Annotation("标记", coordinate: marks[i].coordinate) {
                     Button { onMark?(i) } label: {
-                        Image(systemName:"flag.fill").foregroundStyle(selectedMark == i ? Color.lime : Color.orange)
-                            .padding(7).background(.black.opacity(0.65),in:Circle()).shadow(radius:3)
+                        Text("\(i+1)").font(.caption.bold()).foregroundStyle(.black)
+                            .padding(.horizontal,7).padding(.vertical,3)
+                            .background(selectedMark == i ? Color.lime : Color.yellow,in:RoundedRectangle(cornerRadius:4))
+                            .overlay(alignment:.bottomLeading) { Rectangle().fill(.yellow).frame(width:2,height:12).offset(y:11) }
+                            .padding(8).shadow(radius:2).offset(x:10,y:-20)
                     }.buttonStyle(.plain).accessibilityLabel("标记 \(i+1)")
                 }.annotationTitles(.hidden)
             }

@@ -55,6 +55,7 @@ struct Trip {
     private(set) var segments: [[Fix]] = []
     private(set) var labels: [Int: String] = [:]
     private(set) var markers: [Fix] = []
+    private(set) var markerOffsets: [TimeInterval] = []
     private(set) var pointCount = 0
     private(set) var cameraEvents: [CameraEvent] = []
     private var needsSegment = true
@@ -142,6 +143,7 @@ struct Trip {
                 labels[index] = text.isEmpty ? nil : text
             }
         case .mark(let p):
+            markerOffsets.append(elapsed(at:p.date))
             markers.append(p)
         case .resume(let t):
             since = t

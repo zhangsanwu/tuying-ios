@@ -234,7 +234,27 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         do {
             let base = try FileManager.default.url(for: .applicationSupportDirectory,
                                                    in: .userDomainMask, appropriateFor: nil, create: true)
-            let journal = try Journal(root: base.appendingPathComponent("Trips", isDirectory: true))
+            let journal:Journal
+            #if DEBUG && targetEnvironment(simulator)
+            if let page = ProcessInfo.processInfo.environment["TRAIL_CAPTURE"] {
+                journal = try Journal(root:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+                tab = ["history":1,"detail":1,"sync":2,"settings":3][page] ?? 0
+                if tab == 1 {
+                    let date = Date().addingTimeInterval(-1200)
+                    var demo = try journal.start(date,places:TripPlaces(start:"滨江公园",end:"城市音乐厅"))
+                    for i in 0...12 {
+                        let p = Fix(lat:0.01+Double(i)*0.001,lon:0.01+Double(i)*0.0017,date:date.addingTimeInterval(Double(i)*10),accuracy:4)
+                        try journal.append(.sample(p),to:&demo)
+                        if i == 3 || i == 8 { try journal.append(.mark(p),to:&demo) }
+                    }
+                    try journal.append(.end(date.addingTimeInterval(120)),to:&demo)
+                }
+            } else {
+                journal = try Journal(root:base.appendingPathComponent("Trips",isDirectory:true))
+            }
+            #else
+            journal = try Journal(root:base.appendingPathComponent("Trips",isDirectory:true))
+            #endif
             let result = try journal.open()
             storage = journal
             trip = result.0

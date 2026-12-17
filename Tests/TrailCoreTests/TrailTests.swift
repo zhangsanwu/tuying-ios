@@ -4,6 +4,18 @@ import XCTest
 
 final class TrailTests: XCTestCase {
     private let t = Date(timeIntervalSince1970: 1_700_000_000)
+    func testMarkerTimeExcludesPausesDuringReplay() {
+        var trip = Trip(id:UUID())
+        trip.apply(.begin(t))
+        trip.apply(.mark(fix(7,0)))
+        trip.apply(.pause(t.addingTimeInterval(10)))
+        trip.apply(.resume(t.addingTimeInterval(100)))
+        trip.apply(.mark(fix(104,0)))
+        trip.apply(.end(t.addingTimeInterval(120)))
+        XCTAssertEqual(trip.markerOffsets,[7,14])
+        XCTAssertEqual(trip.markers[1].date,t.addingTimeInterval(104))
+    }
+
     func testSeparateMovieAndTripClocks() throws {
         let readout = try XCTUnwrap(CameraReadout([1,3,16,6,0,5,1]))
         var movie = MovieClock()
