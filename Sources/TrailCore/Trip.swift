@@ -28,6 +28,93 @@ struct Fix: Codable, Equatable {
     }
 }
 
+enum LocationMode: String {
+    case smart, high, navigation, economy
+
+    static func preference(_ defaults: UserDefaults) -> Self {
+        if let value = defaults.string(forKey: "locationMode"), let mode = Self(rawValue: value) {
+            return mode
+        }
+        return defaults.bool(forKey: "economy") ? .economy : .smart
+    }
+
+    var title: String {
+        switch self {
+        case .smart: return "智能"
+        case .high: return "高精度"
+        case .navigation: return "导航级"
+        case .economy: return "约十米"
+        }
+    }
+
+    func effective(powered: Bool, lowPower: Bool, walking: Bool, longStop: Bool) -> Self {
+        switch self {
+        case .smart:
+            return powered && !lowPower && !walking && !longStop ? .navigation : .high
+        case .navigation: return powered ? .navigation : .high
+        case .high, .economy: return self
+        }
+    }
+}
+
+// Session state only. The filtered samples themselves are persisted for deterministic replay.
+struct DriveFilter {
+    private var quietSince: Date?
+    private var possibleCreep = false
+    private(set) var parked = false
+    private(set) var longStop = false
+
+    mutating func sample(_ raw: Fix, speedAccuracy: Double, received: Date, trip: Trip) -> Fix? {
+        guard var p = trip.candidate(raw, received: received) else { return nil }
+        if !(0...1.5).contains(speedAccuracy) || (p.speed ?? 0) > 85 { p.speed = nil }
+        guard let prev = trip.last, p.date.timeIntervalSince(prev.date) <= 5 else {
+            self = DriveFilter()
+            return p
+        }
+        let distance = prev.meters(to: p)
+        let scatter = min(18, max(4, (prev.accuracy + p.accuracy) * 0.75))
+        // A missing speed is not a measured stop. Keep the time of a good
+        // position near the parking anchor, without manufacturing a speed.
+        guard p.accuracy <= 25, let speed = p.speed else {
+            possibleCreep = false
+            if parked {
+                guard p.accuracy <= 25, distance <= scatter else { return nil }
+                return anchored(prev, p, speed: nil)
+            }
+            self = DriveFilter()
+            p.speed = nil
+            return trip.accept(p, received: received)
+        }
+        if speed >= 0.35 {
+            if parked && speed < 0.8 && distance <= scatter && !possibleCreep {
+                possibleCreep = true
+                return anchored(prev, p, speed: speed)
+            }
+            self = DriveFilter()
+            return p
+        }
+        possibleCreep = false
+        if distance > scatter {
+            // Keep a genuine braking point, reject isolated jumps at a standstill.
+            if parked { return nil }
+            quietSince = p.date
+            return p
+        }
+        let start = quietSince ?? p.date
+        quietSince = start
+        let seconds = p.date.timeIntervalSince(start)
+        parked = seconds >= 1
+        longStop = seconds >= 15
+        return anchored(prev, p, speed: parked ? 0 : speed)
+    }
+
+    private func anchored(_ prev: Fix, _ p: Fix, speed: Double?) -> Fix {
+        Fix(lat: prev.lat, lon: prev.lon, date: p.date,
+            accuracy: max(prev.accuracy, p.accuracy), altitude: p.altitude,
+            speed: speed, course: nil)
+    }
+}
+
 enum Entry: Codable {
     case camera(CameraEvent)
     case label(Int, String)
@@ -101,8 +188,8 @@ struct Trip {
         return p
     }
 
-    // Reject stale callbacks, stationary scatter and physically implausible jumps.
-    func accept(_ raw: Fix, received: Date) -> Fix? {
+    // Shared validation runs before any movement state is updated.
+    fileprivate func candidate(_ raw: Fix, received: Date) -> Fix? {
         guard let start = since, let p = raw.cleaned(), p.date >= start,
               p.date <= received, received.timeIntervalSince(p.date) <= 120,
               p.date > (lastRecorded?.date ?? .distantPast) else { return nil }
@@ -112,9 +199,16 @@ struct Trip {
             let d = prev.meters(to: p)
             if dt <= 30 {
                 guard d <= 85 * dt + max(p.accuracy, prev.accuracy) else { return nil }
-                let noise = min(15, max(2, (p.accuracy + prev.accuracy) * 0.35))
-                if (p.speed ?? 0) < 0.65 && d < noise { return nil }
             }
+        }
+        return p
+    }
+
+    func accept(_ raw: Fix, received: Date) -> Fix? {
+        guard let p = candidate(raw, received: received) else { return nil }
+        if let prev = last, p.date.timeIntervalSince(prev.date) <= 30 {
+            let noise = min(15, max(2, (p.accuracy + prev.accuracy) * 0.35))
+            if (p.speed ?? 0) < 0.65 && prev.meters(to: p) < noise { return nil }
         }
         return p
     }

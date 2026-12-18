@@ -487,7 +487,7 @@ struct SettingsPage: View {
     @EnvironmentObject private var maps:MapSettings
     @EnvironmentObject private var r:Recorder
     @EnvironmentObject private var tray:ActionTray
-    @AppStorage("economy") private var economy = false
+    @AppStorage("locationMode") private var locationMode: LocationMode = LocationMode.preference(.standard)
     @AppStorage("walking") private var walking = false
     @State private var showCamera = false
     @State private var info:InfoPanel?
@@ -518,9 +518,11 @@ struct SettingsPage: View {
                         Button { maps.showSetup = true } label:{ row("map","地图显示",maps.usingAMap ? "高德地图" : "系统地图") }
                         Divider()
                         Button { tray.show("定位精度 · 下次开始或继续时生效",[
-                            TrayItem("location.fill","高精度") { economy = false },
-                            TrayItem("location.circle","约十米") { economy = true }
-                        ]) } label:{ row("location","定位精度",economy ? "约十米" : "高精度") }
+                            TrayItem("sparkles","智能 · 自驾接电自动增强") { locationMode = .smart },
+                            TrayItem("location.fill","高精度") { locationMode = .high },
+                            TrayItem("location.north.line.fill","导航级 · 仅接电生效") { locationMode = .navigation },
+                            TrayItem("location.circle","约十米") { locationMode = .economy }
+                        ]) } label:{ row("location","定位精度",locationMode.title) }
                         Divider()
                         Button { tray.show("活动类型 · 下次开始或继续时生效",[
                             TrayItem("car","自驾") { walking = false },

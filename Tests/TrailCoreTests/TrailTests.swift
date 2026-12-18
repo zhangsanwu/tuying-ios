@@ -4,6 +4,102 @@ import XCTest
 
 final class TrailTests: XCTestCase {
     private let t = Date(timeIntervalSince1970: 1_700_000_000)
+    func testSmartLocationPolicyAndMigration() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(LocationMode.preference(defaults), .smart)
+        defaults.set(true, forKey: "economy")
+        XCTAssertEqual(LocationMode.preference(defaults), .economy)
+        defaults.set("smart", forKey: "locationMode")
+        XCTAssertEqual(LocationMode.preference(defaults), .smart)
+        for plugged in [true, false] {
+            for saving in [true, false] {
+                for walking in [true, false] {
+                    for stopped in [true, false] {
+                        func resolve(_ mode: LocationMode) -> LocationMode {
+                            mode.effective(powered: plugged, lowPower: saving, walking: walking, longStop: stopped)
+                        }
+                        XCTAssertEqual(resolve(.smart), plugged && !saving && !walking && !stopped ? .navigation : .high)
+                        XCTAssertEqual(resolve(.navigation), plugged ? .navigation : .high)
+                        XCTAssertEqual(resolve(.high), .high)
+                        XCTAssertEqual(resolve(.economy), .economy)
+                    }
+                }
+            }
+        }
+    }
+
+    func testTrafficLightKeepsTimestampsWithoutMileageAndResumesAtCrawl() throws {
+        var trip = Trip(id: UUID())
+        var drive = DriveFilter()
+        trip.apply(.begin(t))
+        trip.apply(.sample(fix(0, 0)))
+        trip.apply(.sample(fix(1, 0.0001)))
+        let meters = trip.meters
+        for i in 2...61 {
+            var raw = fix(Double(i), i.isMultiple(of: 2) ? 0.00011 : 0.00009)
+            raw.speed = 0.08
+            raw.course = 120
+            let p = try XCTUnwrap(drive.sample(raw, speedAccuracy: 0.2, received: t.addingTimeInterval(62), trip: trip))
+            trip.apply(.sample(p))
+            XCTAssertEqual(p.date, raw.date)
+            XCTAssertNil(p.course)
+            XCTAssertEqual(drive.parked, i >= 3)
+            XCTAssertEqual(drive.longStop, i >= 17)
+            if i >= 3 { XCTAssertEqual(p.speed, 0) }
+        }
+        XCTAssertEqual(trip.segments.count, 1)
+        XCTAssertEqual(trip.pointCount, 62)
+        XCTAssertEqual(trip.meters, meters)
+        let xml = String(decoding: try GPX.encode(trip)[0], as: UTF8.self)
+        XCTAssertTrue(xml.contains("speedMps=\"0.00000000\""))
+        XCTAssertEqual(xml.components(separatedBy: "<trkpt ").count - 1, 62)
+        for i in 62...63 {
+            var slow = fix(Double(i), i == 62 ? 0.000105 : 0.00011)
+            slow.speed = 0.55
+            let accepted = try XCTUnwrap(drive.sample(slow, speedAccuracy: 0.2, received: slow.date, trip: trip))
+            trip.apply(.sample(accepted))
+            XCTAssertEqual(drive.parked, i == 62)
+        }
+        XCTAssertGreaterThan(trip.meters, meters)
+        XCTAssertFalse(drive.longStop)
+    }
+
+    func testDriveDoesNotFillOutagesOrConfuseUnknownSpeedWithZero() throws {
+        var trip = Trip(id: UUID())
+        var drive = DriveFilter()
+        trip.apply(.begin(t))
+        func read(_ seconds: Double, _ lon: Double, _ speed: Double, _ quality: Double = 0.2) -> Fix? {
+            var p = fix(seconds, lon)
+            p.speed = speed
+            return drive.sample(p, speedAccuracy: quality, received: p.date, trip: trip)
+        }
+        for i in 0...3 {
+            let p = try XCTUnwrap(read(Double(i), 0, 0))
+            trip.apply(.sample(p))
+        }
+        XCTAssertTrue(drive.parked)
+        XCTAssertNil(read(2, 0, 10))
+        XCTAssertNil(read(4, 0.001, 0))
+        XCTAssertNil(read(4, 0.0002, 0))
+        let unknown = try XCTUnwrap(read(5, 0, 12, -1))
+        XCTAssertNil(unknown.speed)
+        trip.apply(.sample(unknown))
+        let moving = try XCTUnwrap(read(6, 0.00002, 2))
+        XCTAssertFalse(drive.parked)
+        trip.apply(.sample(moving))
+        let afterGap = try XCTUnwrap(read(38, 0.01, 10))
+        trip.apply(.sample(afterGap))
+        XCTAssertEqual(trip.segments.map { $0.count }, [6, 1])
+        trip.apply(.pause(t.addingTimeInterval(39)))
+        trip.apply(.resume(t.addingTimeInterval(40)))
+        let afterPause = try XCTUnwrap(read(41, 0.02, 10))
+        trip.apply(.sample(afterPause))
+        XCTAssertEqual(trip.segments.count, 3)
+        XCTAssertLessThan(trip.meters, 3)
+    }
+
     func testMarkerTimeExcludesPausesDuringReplay() {
         var trip = Trip(id:UUID())
         trip.apply(.begin(t))

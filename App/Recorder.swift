@@ -106,6 +106,11 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     private let gps = CLLocationManager()
+    private var drive = DriveFilter()
+    private var walking = false
+    private var mode: LocationMode = .smart
+    private var priorBatteryMonitoring: Bool?
+    var isParked: Bool { drive.parked }
     private var storage: Journal?
     private(set) var trip: Trip?
     @Published private(set) var history: [Summary] = []
@@ -227,6 +232,9 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     override init() {
         super.init()
         gps.delegate = self
+        for name in [UIDevice.batteryStateDidChangeNotification, Notification.Name.NSProcessInfoPowerStateDidChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(powerChanged(_:)), name: name, object: nil)
+        }
         restore()
     }
 
@@ -274,7 +282,31 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         } catch { fail(error) }
     }
 
+    @objc nonisolated private func powerChanged(_ notification: Notification) {
+        Task { @MainActor [weak self] in self?.updateAccuracy() }
+    }
+
+    private func updateAccuracy() {
+        guard priorBatteryMonitoring != nil else { return }
+        let power = UIDevice.current.batteryState
+        let effective = mode.effective(powered: power == .charging || power == .full,
+                                       lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                       walking: walking, longStop: drive.longStop)
+        let target: CLLocationAccuracy
+        switch effective {
+        case .navigation: target = kCLLocationAccuracyBestForNavigation
+        case .economy: target = kCLLocationAccuracyNearestTenMeters
+        case .smart, .high: target = kCLLocationAccuracyBest
+        }
+        if gps.desiredAccuracy != target { gps.desiredAccuracy = target }
+    }
+
     private func stopGPS() {
+        drive = DriveFilter()
+        if let previous = priorBatteryMonitoring {
+            priorBatteryMonitoring = nil
+            UIDevice.current.isBatteryMonitoringEnabled = previous
+        }
         if linked { camera.suspendGPS() }
         gps.stopUpdatingLocation()
         gps.allowsBackgroundLocationUpdates = false
@@ -330,8 +362,15 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                     try storage.append(.resume(Date()), to: &trip!)
                 }
                 let defaults = UserDefaults.standard
-                gps.desiredAccuracy = defaults.bool(forKey: "economy") ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyBest
-                gps.activityType = defaults.bool(forKey: "walking") ? .fitness : .automotiveNavigation
+                drive = DriveFilter()
+                walking = defaults.bool(forKey: "walking")
+                mode = LocationMode.preference(defaults)
+                if priorBatteryMonitoring == nil {
+                    priorBatteryMonitoring = UIDevice.current.isBatteryMonitoringEnabled
+                    UIDevice.current.isBatteryMonitoringEnabled = true
+                }
+                updateAccuracy()
+                gps.activityType = walking ? .fitness : .automotiveNavigation
                 gps.distanceFilter = kCLDistanceFilterNone
                 gps.pausesLocationUpdatesAutomatically = false
                 gps.showsBackgroundLocationIndicator = true
@@ -484,12 +523,20 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
         guard active else { return }
         if let reason = error as? CLError, reason.code == .locationUnknown {
+            drive = DriveFilter()
+            updateAccuracy()
             latest = nil
             live.refresh(self, sample: true)
             return
         }
         pause()
         message = "定位中断，行程已暂停。\(error.localizedDescription)"
+    }
+
+    private func recordable(_ raw: Fix, speedAccuracy: Double, now: Date) -> Fix? {
+        guard let trip else { return nil }
+        if walking { return trip.accept(raw, received: now) }
+        return drive.sample(raw, speedAccuracy: speedAccuracy, received: now, trip: trip)
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -509,8 +556,8 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 }
                 // Warm-up fixes and repeated BLE packets never enter the journal.
                 guard active else { continue }
-                guard let p = trip?.accept(raw, received: now) else {
-                    if let p = trip?.displayFix(raw, received: now, previous: latest) {
+                guard let p = recordable(raw, speedAccuracy: location.speedAccuracy, now: now) else {
+                    if walking, let p = trip?.displayFix(raw, received: now, previous: latest) {
                         latest = p
                     }
                     continue
@@ -518,7 +565,10 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 try storage.append(.sample(p), to: &trip!)
                 latest = p
             }
-            if active { live.refresh(self, sample: true) }
+            if active {
+                updateAccuracy()
+                live.refresh(self, sample: true)
+            }
         } catch { fail(error) }
     }
 

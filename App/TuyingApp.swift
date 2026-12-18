@@ -237,7 +237,7 @@ struct RecordPage: View {
                 } else if r.active {
                     TimelineView(.periodic(from:.now,by:2)) { tick in
                         let recent = r.latest.flatMap { tick.date.timeIntervalSince($0.date) < 10 ? $0 : nil }
-                        Text(recent.map { "GPS ±\(Int(ceil($0.accuracy))) m" } ?? "等待定位")
+                        Text(recent.map { (r.isParked ? "停车 · " : "") + "GPS ±\(Int(ceil($0.accuracy))) m" } ?? "等待定位")
                             .font(.caption).padding(7).background(.regularMaterial,in:Capsule())
                     }.padding(.bottom,16).padding(.trailing,12)
                 }
