@@ -37,8 +37,24 @@ jobs:
           xcodebuild -list -project Tuying.xcodeproj
       - name: Test recording, recovery and GPX on macOS
         run: swift test
+      - name: Restore map SDK downloads
+        id: maps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: Vendor/Downloads
+          key: maps-${{ hashFiles('prepare-maps.sh', 'fetch-map.py') }}-complete
+          restore-keys: |
+            maps-${{ hashFiles('prepare-maps.sh', 'fetch-map.py') }}-partial-
       - name: Fetch and verify native AMap dependencies
+        id: maps-fetch
         run: bash prepare-maps.sh
+      - name: Keep complete or resumable map downloads
+        if: ${{ !cancelled() && steps.maps-cache.outputs.cache-hit != 'true' && (steps.maps-fetch.outcome == 'success' || steps.maps-fetch.outcome == 'failure') }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: Vendor/Downloads
+          key: maps-${{ hashFiles('prepare-maps.sh', 'fetch-map.py') }}-${{ steps.maps-fetch.outcome == 'success' && 'complete' || format('partial-{0}-{1}', github.run_id, github.run_attempt) }}
       - name: Build for simulator and iPhone
         run: |
           set -euo pipefail

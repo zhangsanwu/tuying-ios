@@ -2,20 +2,26 @@
 # Same distributions as AMap3DMap-NO-IDFA 11.3.300 and AMapFoundation-NO-IDFA 1.9.5.
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p Vendor
+mkdir -p Vendor/Downloads
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 fetch() {
   local file="$1" sha="$2" fw="$3"
   local url="https://a.amap.com/lbs/static/zip/$file"
-  if [[ "$fw" == MAMapKit ]]; then
-    python3 fetch-map.py "$url" "$stage/$file" 45042391
-  else
-    curl --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 25 --max-time 180 -fsSL \
-      "$url" -o "$stage/$file"
+  local archive="Vendor/Downloads/$file"
+  if ! echo "$sha  $archive" | shasum -a 256 -c - >/dev/null 2>&1; then
+    if [[ "$fw" == MAMapKit ]]; then
+      python3 fetch-map.py "$url" "$archive" 45042391
+    else
+      curl --proto '=https' --proto-redir '=https' --retry 7 --connect-timeout 12 --max-time 90 -fsSL \
+        "$url" -o "$archive"
+    fi
+    if ! echo "$sha  $archive" | shasum -a 256 -c -; then
+      rm -f "$archive" "${archive%.zip}".part*
+      return 1
+    fi
   fi
-  echo "$sha  $stage/$file" | shasum -a 256 -c -
-  ditto -x -k "$stage/$file" "$stage"
+  ditto -x -k "$archive" "$stage"
   xcrun lipo "$stage/$fw.framework/$fw" -verify_arch arm64
   ditto "$stage/$fw.framework" "Vendor/$fw.framework"
 }
