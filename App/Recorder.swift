@@ -169,33 +169,42 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard address == server, upload == nil, summary.meters >= 0.02,
               let storage, history.contains(where:{ $0.id == summary.id }) else { return }
         let item = TripTransfer(id:summary.id,server:address)
-        guard !outbox.delivered.contains(item) else { return }
-        if outbox.confirmed == address { queue(summary); return }
+        if outbox.needsQueue(item) { queue(summary); return }
+        let resend = outbox.delivered.contains(item)
+        sending = item.id
         upload = Task {
-            defer { sending = nil; upload = nil }
+            defer {
+                sending = nil
+                upload = nil
+                // A new trip may have finished during the manual transfer.
+                if !Task.isCancelled { sendWaiting() }
+            }
             do {
-                try await transmit(item,storage:storage)
+                let duplicate = try await transmit(item,storage:storage)
                 if !Task.isCancelled && address == server {
-                    outbox.waiting.removeAll { $0 == item }
-                    outbox.delivered.append(item)
-                    syncMessage = "行程已同步，本机保留原轨迹。"
+                    outbox.finish(item)
+                    if duplicate {
+                        syncMessage = "服务器已有相同轨迹，未重复添加。"
+                    } else {
+                        syncMessage = resend ? "已重新推送，可在网页行程管理中查看。" : "行程已同步，本机保留原轨迹。"
+                    }
                 }
             } catch {
                 if !Task.isCancelled {
                     lastUploadFailed = true
-                    syncMessage = "本次上传失败，请检查网络并手动重试。"
+                    syncMessage = resend ? "重新推送失败，已保留本机行程和上次同步记录。请检查网络后重试。" : "本次上传失败，请检查网络并手动重试。"
                     message = syncMessage
                 }
             }
         }
     }
 
-    private func transmit(_ item:TripTransfer,storage:Journal) async throws {
+    private func transmit(_ item:TripTransfer,storage:Journal) async throws -> Bool {
         sending = item.id
         transferProgress = 0
         lastUploadFailed = false
         syncMessage = ""
-        try await TripUploader.send(item,storage:storage) { [weak self] value in
+        return try await TripUploader.send(item,storage:storage) { [weak self] value in
             Task { @MainActor in
                 guard let self, self.sending == item.id else { return }
                 self.transferProgress = min(1,max(self.transferProgress,value))
@@ -215,7 +224,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 guard !Task.isCancelled, outbox.confirmed == server, address == server else { return }
                 guard outbox.waiting.contains(item) else { continue }
                 do {
-                    try await transmit(item,storage:storage)
+                    _ = try await transmit(item,storage:storage)
                     outbox.finish(item)
                 } catch {
                     if Task.isCancelled { return }

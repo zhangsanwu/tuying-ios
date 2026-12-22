@@ -52,10 +52,14 @@ struct TripOutbox: Codable {
         if !waiting.contains(item) && !delivered.contains(item) { waiting.append(item) }
     }
 
+    // A manual resend never clears a prior receipt or creates an automatic retry.
+    func needsQueue(_ item: TripTransfer) -> Bool {
+        confirmed == item.server && !delivered.contains(item)
+    }
+
     mutating func finish(_ item: TripTransfer) {
-        guard waiting.contains(item) else { return }
         waiting.removeAll { $0 == item }
-        delivered.append(item)
+        if !delivered.contains(item) { delivered.append(item) }
     }
 
     mutating func remove(_ id: UUID) {
@@ -95,8 +99,9 @@ enum TripUploader {
     }
 
     static func send(_ item: TripTransfer, storage: Journal,
-                     progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
-        struct Receipt: Decodable { let id: Int }
+                     progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> Bool {
+        struct Receipt: Decodable { let id: Int; let duplicate: Bool? }
+        var allDuplicates = true
         let request = try request(item)
         let trip = try storage.read(item.id)
         let files = try GPX.encode(trip, places: storage.places(item.id))
@@ -109,6 +114,8 @@ enum TripUploader {
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let receipt = try? JSONDecoder().decode(Receipt.self, from: body), receipt.id > 0
             else { throw URLError(.badServerResponse) }
+            if receipt.duplicate != true { allDuplicates = false }
         }
+        return allDuplicates
     }
 }

@@ -26,6 +26,33 @@ final class SyncAddressTests: XCTestCase {
         XCTAssertTrue(restored.delivered.isEmpty)
     }
 
+    func testManualResendPreservesReceiptsAndDoesNotQueue() throws {
+        let id = UUID()
+        let item = TripTransfer(id: id, server: "https://example.org")
+        let other = TripTransfer(id: id, server: "https://other.example.org")
+        var box = TripOutbox()
+        XCTAssertFalse(box.needsQueue(item))
+        box.finish(item)
+        box.confirmed = item.server
+        let pending = UUID()
+        box.enqueue(pending, to: item.server)
+        let before = box.waiting
+        XCTAssertFalse(box.needsQueue(item))
+        box.enqueue(id, to: item.server)
+        XCTAssertEqual(box.waiting, before)
+        XCTAssertEqual(box.delivered, [item])
+        box.finish(item)
+        box.finish(item)
+        XCTAssertEqual(box.delivered, [item])
+        XCTAssertEqual(box.waiting, before)
+        box.confirmed = other.server
+        XCTAssertTrue(box.needsQueue(other))
+        box.enqueue(id, to: other.server)
+        box.finish(other)
+        XCTAssertEqual(box.delivered, [item, other])
+        XCTAssertEqual(box.waiting, before)
+    }
+
     func testBaseAddresses() {
         XCTAssertEqual(SyncAddress.normalized(SyncAddress.defaultValue), "http://10.8.0.38:8787")
         XCTAssertEqual(SyncAddress.normalized("  HTTP://10.8.0.38:8787/\n"), SyncAddress.defaultValue)

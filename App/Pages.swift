@@ -2,6 +2,18 @@ import SwiftUI
 
 private enum TransferState: String {
     case sent = "已同步", waiting = "待同步", sending = "同步中", local = "仅本机"
+    var uploadLabel: String {
+        switch self {
+        case .sent: return "重新推送"
+        case .sending: return "查看同步"
+        default: return "传至途影"
+        }
+    }
+    var uploadNotice: String {
+        let privacy = "完整 GPX 含位置、时间、地名和标记，免登录网页的访问者可查看。"
+        guard self == .sent else { return privacy }
+        return "网页已删除的行程可重新添加。相同文件会跳过，修改过地名或标记可能新增行程。\n" + privacy
+    }
     var color: Color {
         switch self {
         case .sent: return .lime
@@ -298,14 +310,14 @@ private struct TripDetail:View {
                 tray.show("导出 GPX",rows)
             } label:{ Label("导出 GPX",systemImage:"square.and.arrow.up") }
                 .buttonStyle(ActionStyle(bright:false))
-            Button(state == .sent || state == .sending ? "查看同步" : "传至途影") {
-                if state == .sent || state == .sending { r.tab = 2 }
+            Button(state.uploadLabel) {
+                if state == .sending { r.tab = 2 }
                 else { uploadTarget = server }
             }.buttonStyle(ActionStyle())
             .disabled(r.sending != nil && r.sending != item.id)
-            .confirmationDialog("确认上传完整 GPX 到 \(uploadTarget ?? "")？",isPresented:Binding(get:{ uploadTarget != nil },set:{ if !$0 { uploadTarget = nil } }),titleVisibility:.visible,presenting:uploadTarget) { address in
-                Button("确认上传") { r.sendOnce(item,to:address); r.tab = 2 }
-            } message:{ _ in Text("包含位置、时间、地名和标记。免登录网页的访问者可以查看。") }
+            .confirmationDialog("确认发送至 \(uploadTarget ?? "")？",isPresented:Binding(get:{ uploadTarget != nil },set:{ if !$0 { uploadTarget = nil } }),titleVisibility:.visible,presenting:uploadTarget) { address in
+                Button(state.uploadLabel) { r.sendOnce(item,to:address); r.tab = 2 }
+            } message:{ _ in Text(state.uploadNotice) }
         }.disabled(item.meters < 0.02 || r.preparing)
     }
     private func metric(_ label:String,_ value:String)->some View {
@@ -450,7 +462,7 @@ private struct TransferPicker:View {
     @State private var selected:Summary?
     let server:String
     private var eligible:[Summary] {
-        r.history.filter { $0.meters >= 0.02 && r.transfer($0.id,server) != .sent }
+        r.history.filter { $0.meters >= 0.02 }
     }
     var body:some View {
         ScrollView {
@@ -460,7 +472,11 @@ private struct TransferPicker:View {
                     Spacer()
                     Button("取消") { dismiss() }
                 }
-                if eligible.isEmpty { Text("没有可上传的新行程").padding(.vertical,36) }
+                if eligible.isEmpty { Text("没有可上传的行程").padding(.vertical,36) }
+                else {
+                    Text("网页删除后，点已同步的行程可重新推送。")
+                        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
+                }
                 ForEach(eligible) { item in
                     Button { selected = item } label:{
                         HStack {
@@ -469,16 +485,20 @@ private struct TransferPicker:View {
                                 Text("\(stamp(item.date)) · \(km(item.meters)) km").font(.footnote).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Image(systemName:"icloud.and.arrow.up").foregroundStyle(Color.lime)
+                            let status = r.transfer(item.id,server)
+                            if status == .sent {
+                                Label(status.uploadLabel,systemImage:"arrow.clockwise")
+                                    .font(.footnote.bold()).foregroundStyle(Color.lime).fixedSize()
+                            } else { status.badge.fixedSize() }
                         }.padding().background(Color.tile,in:RoundedRectangle(cornerRadius:15))
                     }.buttonStyle(.plain).disabled(r.sending != nil)
                 }
             }.padding(20)
         }.background(Color.ink).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
-        .alert("确认上传至 \(server)？",isPresented:Binding(get:{selected != nil},set:{ if !$0 { selected = nil } }),presenting:selected) { item in
+        .alert("确认发送至 \(server)？",isPresented:Binding(get:{selected != nil},set:{ if !$0 { selected = nil } }),presenting:selected) { item in
             Button("取消",role:.cancel) {}
-            Button("确认上传") { r.sendOnce(item,to:server); dismiss() }
-        } message:{ item in Text("\(r.name(item)) 的完整 GPX 包含时间、位置、地名和标记。能访问免登录网页的人可以查看。") }
+            Button(r.transfer(item.id,server).uploadLabel) { r.sendOnce(item,to:server); dismiss() }
+        } message:{ item in Text("\(r.name(item))\n\(r.transfer(item.id,server).uploadNotice)") }
     }
 }
 
