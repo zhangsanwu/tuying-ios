@@ -648,6 +648,10 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var networkTimer: Task<Void,Never>?
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
+    var setupBluetoothConnected: Bool {
+        networkPhase.active && networkPhase != .releasing && isSetupLink && peer?.state == .connected
+    }
+
     var networkBlocker: String? {
         if resumeAfterRelease || connecting { return "正在恢复蓝牙遥控，请稍候" }
         guard let owner, verified, ready, let peer, peer.state == .connected,

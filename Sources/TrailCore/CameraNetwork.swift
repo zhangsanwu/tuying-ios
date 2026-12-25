@@ -344,7 +344,34 @@ struct CameraNetwork {
 
 
 enum CameraReachability: Equatable {
-    case checking, waiting, reachable(String), unconfirmed, offline, unsupported, unavailable, invalidAddress
+    case checking, waiting, reachable(String), unconfirmed, offline(Int), unsupported, unavailable, invalidAddress
+
+    // The override is for this panel only. Never replace the saved sync target.
+    static func temporaryServer(_ input: String) -> String? {
+        let address = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        if localIP(address) { return "http://\(address):8787" }
+        let candidate = address.contains("://") ? address : "http://" + address
+        guard let value = SyncAddress.normalized(candidate),
+              let parts = URLComponents(string:value), let host = parts.host, localIP(host),
+              parts.path.isEmpty, parts.port != nil || candidate == address else { return nil }
+        return value
+    }
+
+    var networkAdvice: String? {
+        guard case .offline(let code) = self else { return nil }
+        let detail: String
+        switch URLError.Code(rawValue:code) {
+        case .timedOut: detail = "连接超时。请确认手机可以访问下方地址，或切换到家庭内网地址。"
+        case .cannotConnectToHost: detail = "连不上服务器。请检查地址、端口和 VPN 连接。"
+        case .cannotFindHost, .dnsLookupFailed: detail = "无法解析服务器名称，请检查地址。"
+        case .notConnectedToInternet: detail = "网络不可用。请检查 Wi-Fi、VPN 和途影的本地网络权限。"
+        case .appTransportSecurityRequiresSecureConnection: detail = "系统阻止了此连接，请核对服务器协议和地址。"
+        case .secureConnectionFailed, .serverCertificateUntrusted: detail = "安全连接失败，请核对服务器证书。"
+        case .networkConnectionLost: detail = "网络连接中断，请在网络恢复后重新检测。"
+        default: detail = "手机未能访问检测接口，请检查服务器地址或 VPN。"
+        }
+        return detail + "（\(code)）"
+    }
 
     static func localIP(_ text: String) -> Bool {
         let parts = text.split(separator:".",omittingEmptySubsequences:false)

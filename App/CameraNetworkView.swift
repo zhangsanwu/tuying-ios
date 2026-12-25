@@ -19,7 +19,7 @@ struct CameraNetworkView: View {
         switch phase {
         case .releasing, .settlingRadio, .reconnecting: return "正在切换蓝牙连接"
         case .idle, .finished: return camera.ready ? "蓝牙已连接" : camera.connecting ? "正在恢复遥控" : "蓝牙已断开"
-        default: return "配网蓝牙已连接"
+        default: return camera.setupBluetoothConnected ? "配网蓝牙已连接" : "配网蓝牙未连接"
         }
     }
 
@@ -191,6 +191,11 @@ private struct CameraCheckPanel: View {
     @State private var hint = ""
     @State private var checked: Date?
     @State private var attempt = 0
+    @State private var temporary: String?
+    @State private var addressInput = ""
+    @State private var editingAddress = false
+    @FocusState private var editingHost: Bool
+    private var target: String { temporary ?? server }
 
     private var endpoint: String {
         switch status {
@@ -209,7 +214,7 @@ private struct CameraCheckPanel: View {
         case .waiting: return "尚未找到这台相机。请确认服务器和相机在同一局域网，且没有开启访客隔离。"
         case .unconfirmed: return "找到了对应的网络记录，但相机尚未响应。旧记录不能证明相机在线。"
         case .reachable: return "机位标识匹配，途影服务器已连通相机。"
-        case .offline: return "手机无法访问途影。请检查同步地址和 VPN，相机仍可能已联网。"
+        case .offline: return status.networkAdvice ?? "手机未能访问途影。"
         case .unsupported: return "服务器尚未提供检测接口，请更新途影服务。"
         case .unavailable: return "服务器未能完成检测，请核对检测服务和家庭网卡配置。"
         case .invalidAddress: return "请核对同步地址和家庭网络内的相机 IPv4 地址。"
@@ -222,7 +227,7 @@ private struct CameraCheckPanel: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:13) {
-            row("antenna.radiowaves.left.and.right","蓝牙",camera.ready ? "已连接" : "已断开",camera.ready)
+            row("antenna.radiowaves.left.and.right","配网蓝牙",camera.setupBluetoothConnected ? "已连接" : "已断开",camera.setupBluetoothConnected)
             row("wifi","家庭 Wi-Fi","相机已回执",true)
             row("server.rack","途影服务器",endpoint,online || status == .waiting || status == .unconfirmed)
             if case let .reachable(ip) = status {
@@ -233,6 +238,9 @@ private struct CameraCheckPanel: View {
             row("externaldrive","素材同步","未启动",false)
             Divider()
             Text(result).font(.subheadline).foregroundStyle(online ? Color.lime : Color.secondary)
+            if camera.stationMAC != nil {
+                addressControls
+            }
             if let checked {
                 Text("上次检测 \(checked.formatted(date:.omitted,time:.standard))").font(.caption).foregroundStyle(.secondary)
             }
@@ -241,20 +249,60 @@ private struct CameraCheckPanel: View {
             } else if camera.stationReadFailed {
                 Button("重读机位标识") { camera.retryStationRead() }.buttonStyle(ActionStyle(bright:false))
             } else if camera.stationMAC != nil {
-                if status == .waiting || status == .unconfirmed || status == .invalidAddress {
+                if !editingAddress && (status == .waiting || status == .unconfirmed || status == .invalidAddress) {
                     TextField("可选，填写路由器中的相机 IP",text:$input)
                         .keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
                     Text("仅核对此机位。即使填入 IP，也必须匹配设备标识。").font(.caption).foregroundStyle(.secondary)
                 }
-                Button("重新检测") {
-                    hint = input.trimmingCharacters(in:.whitespacesAndNewlines)
-                    checked = nil
-                    status = .checking
-                    refresh = UUID()
-                }.buttonStyle(ActionStyle(bright:false))
+                if !editingAddress {
+                    Button("重新检测") { restart() }.buttonStyle(ActionStyle(bright:false))
+                }
             }
         }.padding().background(Color.tile,in:RoundedRectangle(cornerRadius:18))
         .task(id:CheckID(refresh:refresh,mac:camera.stationMAC)) { await inspect() }
+    }
+
+    private func restart() {
+        editingAddress = false
+        editingHost = false
+        hint = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        checked = nil
+        status = .checking
+        refresh = UUID()
+    }
+
+    @ViewBuilder private var addressControls: some View {
+        HStack {
+            Text(temporary == nil ? "同步地址" : "本次检测").foregroundStyle(.secondary)
+            Text(target).textSelection(.enabled).lineLimit(2)
+            Spacer(minLength:0)
+            if !editingAddress && attempt == 0 {
+                Button("切换") { addressInput = ""; editingAddress = true; editingHost = true }
+                    .foregroundStyle(Color.lime)
+            }
+        }.font(.caption)
+        if editingAddress {
+            let address = CameraReachability.temporaryServer(addressInput)
+            TextField("途影服务器内网 IP，默认端口 8787",text:$addressInput)
+                .textFieldStyle(.roundedBorder).keyboardType(.URL)
+                .autocorrectionDisabled().textInputAutocapitalization(.never).focused($editingHost)
+            Text("只填可信的途影服务器地址。此次检测会向该地址发送临时机位校验值，不改变行程同步设置。")
+                .font(.caption).foregroundStyle(.secondary)
+            if let address { Text(address).font(.caption.monospaced()) }
+            Button("用此地址检测") {
+                guard let address else { return }
+                temporary = address
+                input = ""
+                restart()
+            }.buttonStyle(ActionStyle(bright:false)).disabled(address == nil)
+            HStack {
+                Button("取消") { editingAddress = false }
+                Spacer()
+                if temporary != nil {
+                    Button("用同步地址检测") { temporary = nil; input = ""; restart() }
+                }
+            }
+        }
     }
 
     private struct CheckID: Equatable {
@@ -277,7 +325,7 @@ private struct CameraCheckPanel: View {
         for number in 1...5 {
             guard !Task.isCancelled, run == refresh, camera.networkPhase == .accepted else { return }
             attempt = number
-            let value = await CameraNetworkClient.check(server:server,mac:mac,hint:hint)
+            let value = await CameraNetworkClient.check(server:target,mac:mac,hint:hint)
             guard !Task.isCancelled, run == refresh, camera.networkPhase == .accepted, camera.stationMAC == mac else { return }
             status = value
             checked = Date()
@@ -311,6 +359,7 @@ private enum CameraNetworkClient {
             let (data,response) = try await session.data(for:request)
             guard let http = response as? HTTPURLResponse else { return .unavailable }
             return CameraReachability.decode(data,status:http.statusCode,nonce:nonce)
-        } catch { return .offline }
+        } catch let error as URLError { return .offline(error.errorCode) }
+        catch { return .unavailable }
     }
 }

@@ -296,6 +296,23 @@ final class NetworkTests: XCTestCase {
         XCTAssertEqual(flow.tick(at:12)?.command,0x0c)
     }
 
+    func testTemporaryServerIsRestrictedAndUsesTuyingPort() {
+        XCTAssertEqual(CameraReachability.temporaryServer(" 192.168.1.20 "), "http://192.168.1.20:8787")
+        XCTAssertEqual(CameraReachability.temporaryServer("10.1.2.3:8090"), "http://10.1.2.3:8090")
+        XCTAssertEqual(CameraReachability.temporaryServer("https://172.17.0.2/"), "https://172.17.0.2")
+        for input in ["", "127.0.0.1", "203.0.113.5", "http://user@10.1.1.2", "10.1.1.2:65536",
+                      "https://example.com", "10.1.1.2:88/path", "http://10.1.1.2?x=1"] {
+            XCTAssertNil(CameraReachability.temporaryServer(input))
+        }
+    }
+
+    func testNetworkErrorsAreDistinctFromCameraReachability() {
+        XCTAssertTrue(CameraReachability.offline(-1001).networkAdvice?.contains("超时") == true)
+        XCTAssertTrue(CameraReachability.offline(-1009).networkAdvice?.contains("本地网络") == true)
+        XCTAssertTrue(CameraReachability.offline(-1022).networkAdvice?.contains("-1022") == true)
+        XCTAssertNil(CameraReachability.waiting.networkAdvice)
+    }
+
     func testOnlyCorrelatedReachablePrivateAddressMayDisplay() {
         func result(_ ip: String, nonce: String = "test", state: String = "reachable") -> CameraReachability {
             let body = Data("{\"nonce\":\"\(nonce)\",\"state\":\"\(state)\",\"ip\":\"\(ip)\"}".utf8)
