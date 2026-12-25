@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CryptoKit
 
 struct CameraNetworkView: View {
     @ObservedObject var camera: CameraLink
@@ -7,6 +8,8 @@ struct CameraNetworkView: View {
     @Environment(\.scenePhase) private var scene
     @State private var name = ""
     @State private var password = ""
+    @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
+    @State private var verify = true
     @State private var oldIdleSetting: Bool?
     @FocusState private var focus: Field?
     private enum Field { case name, password }
@@ -44,7 +47,7 @@ struct CameraNetworkView: View {
                     ForEach(1...3,id:\.self) { i in
                         VStack(alignment:.leading,spacing:8) {
                             Capsule().fill(i <= step ? Color.lime : Color.white.opacity(0.12)).frame(height:3)
-                            Text(["确认机位","输入网络","相机回执"][i-1]).font(.caption.bold())
+                            Text(["确认机位","输入网络","连接检测"][i-1]).font(.caption.bold())
                                 .foregroundStyle(i <= step ? Color.lime : Color.secondary)
                         }
                     }
@@ -112,15 +115,25 @@ struct CameraNetworkView: View {
             }
             Text("网络名称和密码通过蓝牙发给这台相机。途影不保存或上传密码。无法保证蓝牙链路加密，请仅在可信环境使用。")
                 .font(.footnote).foregroundStyle(.secondary)
+            Toggle("连接后检测相机 IP",isOn:$verify).tint(Color.lime)
+            if verify {
+                Text("将临时设备校验值发给 \(server)，核对相机与途影的连接。不会提交网络名称、密码或原始硬件地址。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Button("发送给 \(camera.slot.rawValue) 机位并连接") {
                 camera.joinNetwork(name:name,password:password)
                 clearFields()
             }.buttonStyle(ActionStyle()).disabled(issue != nil).opacity(issue == nil ? 1 : 0.5)
         case .accepted:
-            Label("相机已确认加入请求",systemImage:"checkmark.circle.fill")
-                .font(.title3.bold()).foregroundStyle(Color.lime)
-            Text("请在家庭路由器的在线设备中核对相机 IP。此处只显示相机回执，尚未验证局域网连通性。")
-            Text("请保持本页打开。当前没有直播，也没有上传素材。").font(.footnote).foregroundStyle(.secondary)
+            if verify {
+                CameraCheckPanel(camera:camera,server:server)
+                    .id(server)
+            } else {
+                Label("相机已确认加入请求",systemImage:"checkmark.circle.fill")
+                Text("尚未核对相机 IP。检测时将临时设备校验值发往 \(server)。").font(.footnote).foregroundStyle(.secondary)
+                Button("检测家庭网络") { verify = true }.buttonStyle(ActionStyle())
+            }
+            Text("保持本页打开，当前没有直播或传输素材。").font(.footnote).foregroundStyle(.secondary)
         case .approval:
             Label("请在机身确认配对",systemImage:"camera").font(.headline)
             Text("请核对所选机位，确认机身上显示的 TYNG 配对请求。")
@@ -146,5 +159,139 @@ struct CameraNetworkView: View {
         clearFields()
         restoreIdleTimer()
         if phase.active { camera.endNetwork("已退出配网页。") }
+    }
+}
+
+
+private struct CameraCheckPanel: View {
+    @ObservedObject var camera: CameraLink
+    let server: String
+    @State private var status: CameraReachability = .checking
+    @State private var refresh = UUID()
+    @State private var input = ""
+    @State private var hint = ""
+    @State private var checked: Date?
+    @State private var attempt = 0
+
+    private var endpoint: String {
+        switch status {
+        case .checking: return camera.stationMAC == nil ? "等待相机标识" : "检测中"
+        case .offline: return "无法访问"
+        case .unsupported: return "需要更新"
+        case .unavailable: return "检测服务不可用"
+        case .invalidAddress: return "请检查地址"
+        default: return "已响应"
+        }
+    }
+    private var result: String {
+        if camera.stationReadFailed { return "相机未返回有效的 Wi-Fi 标识，无法核对 IP。可以重新读取，无需重输密码。" }
+        switch status {
+        case .checking: return camera.stationMAC == nil ? "正在通过蓝牙读取 Wi-Fi 标识…" : "正在核对机位和局域网地址…"
+        case .waiting: return "尚未找到这台相机。请确认服务器和相机在同一局域网，且没有开启访客隔离。"
+        case .unconfirmed: return "找到了对应的网络记录，但相机尚未响应。旧记录不能证明相机在线。"
+        case .reachable: return "机位标识匹配，途影服务器已连通相机。"
+        case .offline: return "手机无法访问途影。请检查同步地址和 VPN，相机仍可能已联网。"
+        case .unsupported: return "服务器尚未提供检测接口，请更新途影服务。"
+        case .unavailable: return "服务器未能完成检测，请核对检测服务和家庭网卡配置。"
+        case .invalidAddress: return "请核对同步地址和家庭网络内的相机 IPv4 地址。"
+        }
+    }
+    private var online: Bool {
+        if case .reachable = status { return true }
+        return false
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:13) {
+            row("antenna.radiowaves.left.and.right","蓝牙",camera.ready ? "已连接" : "已断开",camera.ready)
+            row("wifi","家庭 Wi-Fi","相机已回执",true)
+            row("server.rack","途影服务器",endpoint,online || status == .waiting || status == .unconfirmed)
+            if case let .reachable(ip) = status {
+                row("network","相机 IP",ip,true).textSelection(.enabled)
+            } else {
+                row("network","相机 IP","待核实",false)
+            }
+            row("externaldrive","素材同步","未启动",false)
+            Divider()
+            Text(result).font(.subheadline).foregroundStyle(online ? Color.lime : Color.secondary)
+            if let checked {
+                Text("上次检测 \(checked.formatted(date:.omitted,time:.standard))").font(.caption).foregroundStyle(.secondary)
+            }
+            if attempt > 0 {
+                ProgressView("第 \(attempt) / 5 次检测")
+            } else if camera.stationReadFailed {
+                Button("重读机位标识") { camera.retryStationRead() }.buttonStyle(ActionStyle(bright:false))
+            } else if camera.stationMAC != nil {
+                if status == .waiting || status == .unconfirmed || status == .invalidAddress {
+                    TextField("可选，填写路由器中的相机 IP",text:$input)
+                        .keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
+                    Text("仅核对此机位。即使填入 IP，也必须匹配设备标识。").font(.caption).foregroundStyle(.secondary)
+                }
+                Button("重新检测") {
+                    hint = input.trimmingCharacters(in:.whitespacesAndNewlines)
+                    checked = nil
+                    status = .checking
+                    refresh = UUID()
+                }.buttonStyle(ActionStyle(bright:false))
+            }
+        }.padding().background(Color.tile,in:RoundedRectangle(cornerRadius:18))
+        .task(id:CheckID(refresh:refresh,mac:camera.stationMAC)) { await inspect() }
+    }
+
+    private struct CheckID: Equatable {
+        let refresh: UUID
+        let mac: [UInt8]?
+    }
+
+    private func row(_ icon:String,_ label:String,_ value:String,_ success:Bool) -> some View {
+        HStack {
+            Image(systemName:icon).frame(width:22).foregroundStyle(.secondary)
+            Text(label)
+            Spacer()
+            Text(value).foregroundStyle(success ? Color.lime : Color.secondary).monospacedDigit()
+        }.font(.subheadline)
+    }
+
+    @MainActor private func inspect() async {
+        guard let mac = camera.stationMAC, camera.networkPhase == .accepted else { return }
+        let run = refresh
+        for number in 1...5 {
+            guard !Task.isCancelled, run == refresh, camera.networkPhase == .accepted else { return }
+            attempt = number
+            let value = await CameraNetworkClient.check(server:server,mac:mac,hint:hint)
+            guard !Task.isCancelled, run == refresh, camera.networkPhase == .accepted, camera.stationMAC == mac else { return }
+            status = value
+            checked = Date()
+            if number == 5 || (value != .waiting && value != .unconfirmed) { break }
+            do { try await Task.sleep(for:.seconds(3)) } catch { return }
+        }
+        attempt = 0
+    }
+}
+
+private enum CameraNetworkClient {
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+    }
+
+    static func check(server: String, mac: [UInt8], hint: String) async -> CameraReachability {
+        guard let address = SyncAddress.normalized(server), let base = URL(string:address),
+              hint.isEmpty || CameraReachability.localIP(hint) else { return .invalidAddress }
+        let nonce = UUID().uuidString.lowercased()
+        let tag = SHA256.hash(data:Data(nonce.utf8) + Data(mac)).map { String(format:"%02x",$0) }.joined()
+        var request = URLRequest(url:base.appendingPathComponent("api/camera/network"),timeoutInterval:6)
+        request.httpMethod = "POST"
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.setValue("no-store",forHTTPHeaderField:"Cache-Control")
+        let session = URLSession(configuration:.ephemeral,delegate:NoRedirect(),delegateQueue:nil)
+        defer { session.invalidateAndCancel() }
+        do {
+            request.httpBody = try JSONEncoder().encode(["nonce":nonce,"tag":tag,"hint":hint])
+            let (data,response) = try await session.data(for:request)
+            guard let http = response as? HTTPURLResponse else { return .unavailable }
+            return CameraReachability.decode(data,status:http.statusCode,nonce:nonce)
+        } catch { return .offline }
     }
 }

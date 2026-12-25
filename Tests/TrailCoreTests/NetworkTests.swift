@@ -71,7 +71,8 @@ final class NetworkTests: XCTestCase {
         XCTAssertEqual(flow.phase,.joining)
         XCTAssertNil(flow.receive(reply(join,[0,0]),at:12))
         XCTAssertEqual(flow.phase,.accepted)
-        XCTAssertEqual(flow.tick(at:23)?.command,0x2b)
+        XCTAssertEqual(flow.tick(at:12.5)?.command,0x0c)
+        XCTAssertEqual(flow.tick(at:13)?.command,0x2b)
         let restore = try XCTUnwrap(flow.leave("结束",at:24))
         XCTAssertEqual(restore.payload,[1])
         _ = flow.receive(reply(restore,[0]),at:25)
@@ -128,5 +129,60 @@ final class NetworkTests: XCTestCase {
         XCTAssertNotNil(CameraNetwork.validation("Demo",String(repeating:"a",count:64)))
         XCTAssertNotNil(CameraNetwork.validation("Demo\n","test-only"))
         XCTAssertNotNil(CameraNetwork.validation(" ","test-only"))
+    }
+
+    func testStationReadIsScopedAndNeverConfusesBluetoothOrJoinWithLAN() throws {
+        var flow = try ready()
+        let join = try XCTUnwrap(flow.join(name:"Demo",password:"test-only",at:2))
+        _ = flow.receive(reply(join,[0,0]),at:3)
+        XCTAssertNil(flow.stationMAC)
+        let read = try XCTUnwrap(flow.tick(at:3.4))
+        XCTAssertEqual(read.command,0x0c)
+        XCTAssertEqual(read.group,7)
+        XCTAssertTrue(read.payload.isEmpty)
+        for body: [UInt8] in [[],[0,0,0,0,0,0,0],[0,1,2,3,4,5,6],[1,2,3,4,5,6,7]] {
+            _ = flow.receive(reply(read,body),at:3.6)
+            XCTAssertNil(flow.stationMAC)
+        }
+        let valid: [UInt8] = [0,2,1,2,3,4,5]
+        let next = try XCTUnwrap(flow.tick(at:5.5))
+        _ = flow.receive(reply(read,valid),at:5.6)
+        XCTAssertNil(flow.stationMAC)
+        _ = flow.receive(reply(next,valid),at:5.7)
+        XCTAssertEqual(flow.stationMAC,Array(valid.dropFirst()))
+        XCTAssertEqual(flow.tick(at:9)?.command,0x2b)
+        _ = flow.leave("退出",at:10)
+        XCTAssertNil(flow.stationMAC)
+        _ = flow.receive(reply(next,valid),at:10.1)
+        XCTAssertNil(flow.stationMAC)
+    }
+
+    func testStationReadTimeoutPreservesWiFiAndAllowsRetry() throws {
+        var flow = try ready()
+        let join = try XCTUnwrap(flow.join(name:"Demo",password:"test-only",at:2))
+        _ = flow.receive(reply(join,[0,0]),at:3)
+        for t in [3.5,5.6,7.7] { XCTAssertEqual(flow.tick(at:t)?.command,0x0c) }
+        _ = flow.tick(at:10)
+        XCTAssertTrue(flow.identityUnavailable)
+        XCTAssertEqual(flow.phase,.accepted)
+        flow.refreshIdentity(at:11)
+        XCTAssertFalse(flow.identityUnavailable)
+        XCTAssertEqual(flow.tick(at:12)?.command,0x0c)
+    }
+
+    func testOnlyCorrelatedReachablePrivateAddressMayDisplay() {
+        func result(_ ip: String, nonce: String = "test", state: String = "reachable") -> CameraReachability {
+            let body = Data("{\"nonce\":\"\(nonce)\",\"state\":\"\(state)\",\"ip\":\"\(ip)\"}".utf8)
+            return .decode(body,status:200,nonce:"test")
+        }
+        XCTAssertEqual(result("192.168.0.9"),.reachable("192.168.0.9"))
+        XCTAssertEqual(result("10.0.1.2",nonce:"stale"),.unavailable)
+        for ip in ["1.2.3.4","192.168.0.256","127.0.0.1","192.168.1.01","172.32.0.1"] {
+            XCTAssertEqual(result(ip),.unavailable)
+        }
+        XCTAssertEqual(result("192.168.0.9",state:"waiting"),.waiting)
+        XCTAssertEqual(result("192.168.0.9",state:"unconfirmed"),.unconfirmed)
+        XCTAssertEqual(CameraReachability.decode(Data(),status:404,nonce:"test"),.unsupported)
+        XCTAssertEqual(CameraReachability.decode(Data(),status:200,nonce:"test"),.unavailable)
     }
 }

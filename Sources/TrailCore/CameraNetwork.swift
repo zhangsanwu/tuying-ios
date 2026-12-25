@@ -93,6 +93,19 @@ struct CameraNetwork {
     private var lastWrite: TimeInterval = 0
     private var identifier = ""
     private var result = ""
+    private var macSequence: UInt16?
+    private var macAttempts = 0
+    private var nextRead: TimeInterval = 0
+    private(set) var stationMAC: [UInt8]?
+    var identityUnavailable: Bool { macAttempts >= 3 && macSequence == nil && stationMAC == nil }
+
+    mutating func refreshIdentity(at now: TimeInterval) {
+        guard phase == .accepted else { return }
+        stationMAC = nil
+        macSequence = nil
+        macAttempts = 0
+        nextRead = now + 0.3
+    }
 
     init(seed: UInt16 = .random(in:1...UInt16.max)) { sequence = seed }
 
@@ -151,6 +164,17 @@ struct CameraNetwork {
             default: break
             }
         }
+        // Do not share the state-changing command's sequence or deadline with a read.
+        if phase == .accepted, stationMAC == nil, now >= nextRead, now - lastWrite > 0.15 {
+            if macAttempts < 3 {
+                let query = request(7,7,0x0c,[],at:now)
+                macAttempts += 1
+                macSequence = query.sequence
+                nextRead = now + 2
+                return query
+            }
+            macSequence = nil
+        }
         if now >= heartbeat && now - lastWrite > 0.15 && phase != .leaving { return keepAlive(now) }
         return nil
     }
@@ -163,6 +187,8 @@ struct CameraNetwork {
 
     mutating func leave(_ reason: String, at now: TimeInterval) -> NetworkPacket? {
         guard phase.active, phase != .leaving else { return nil }
+        stationMAC = nil
+        macSequence = nil
         guard phase.mayHaveSwitched else { phase = .finished(reason); return nil }
         phase = .leaving
         result = reason
@@ -170,6 +196,8 @@ struct CameraNetwork {
     }
 
     mutating func interrupted(_ reason: String) {
+        stationMAC = nil
+        macSequence = nil
         if phase.active { phase = .finished(reason) }
     }
 
@@ -185,6 +213,14 @@ struct CameraNetwork {
             return NetworkPacket(sender:2,receiver:7,sequence:packet.sequence,flags:0xc0,
                                  group:7,command:0x46,payload:[1])
         }
+        if phase == .accepted, packet.flags == 0xc0, packet.sender == 7, packet.group == 7,
+           packet.command == 0x0c, packet.sequence == macSequence {
+            guard body.count == 7, body[0] == 0, body[1] & 1 == 0,
+                  body.dropFirst().contains(where:{ $0 != 0 }) else { return nil }
+            stationMAC = Array(body.dropFirst())
+            macSequence = nil
+            return nil
+        }
         guard packet.flags == 0xc0, packet.sequence == pending else { return nil }
         switch (phase, packet.sender, packet.group, packet.command) {
         case (.pairing,7,7,0x45):
@@ -198,11 +234,46 @@ struct CameraNetwork {
         case (.joining,7,7,0x47):
             guard body == [0,0] else { return leave("相机未能加入网络，请核对名称、密码及频段。",at:now) }
             phase = .accepted
+            refreshIdentity(at:now)
             deadline = .infinity
         case (.leaving,8,2,0xe1):
             phase = .finished(result + (body.first == 0 ? " 已恢复普通录像模式。" : " 请检查机身模式。"))
         default: break
         }
         return nil
+    }
+}
+
+
+enum CameraReachability: Equatable {
+    case checking, waiting, reachable(String), unconfirmed, offline, unsupported, unavailable, invalidAddress
+
+    static func localIP(_ text: String) -> Bool {
+        let parts = text.split(separator:".",omittingEmptySubsequences:false)
+        let values = parts.compactMap { UInt8($0) }
+        guard parts.count == 4, values.count == 4, values.map({ String($0) }).joined(separator:".") == text else { return false }
+        return values[0] == 10 || (values[0] == 172 && (16...31).contains(values[1]))
+            || (values[0] == 192 && values[1] == 168)
+    }
+
+    static func decode(_ data: Data, status: Int, nonce: String) -> Self {
+        struct Reply: Decodable {
+            var nonce: String
+            var state: String
+            var ip: String?
+        }
+        if status == 404 || status == 405 { return .unsupported }
+        guard status == 200, data.count < 1024,
+              let result = try? JSONDecoder().decode(Reply.self,from:data),
+              result.nonce == nonce else { return .unavailable }
+        switch result.state {
+        case "reachable":
+            guard let ip = result.ip, localIP(ip) else { return .unavailable }
+            return .reachable(ip)
+        case "waiting": return .waiting
+        case "unconfirmed": return .unconfirmed
+        case "bad_hint": return .invalidAddress
+        default: return .unavailable
+        }
     }
 }

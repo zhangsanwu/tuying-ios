@@ -634,7 +634,18 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         applyNetwork(nil)
     }
 
+    @Published private(set) var stationMAC: [UInt8]?
+    @Published private(set) var stationReadFailed = false
+
+    func retryStationRead() {
+        network.refreshIdentity(at:uptime)
+        applyNetwork(nil)
+    }
+
     private func applyNetwork(_ packet: NetworkPacket?) {
+        if stationMAC != network.stationMAC { stationMAC = network.stationMAC }
+        let failed = network.phase == .accepted && network.identityUnavailable
+        if failed != stationReadFailed { stationReadFailed = failed }
         if networkPhase != network.phase {
             let needsRefresh = networkPhase.mayHaveSwitched
             networkPhase = network.phase

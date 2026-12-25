@@ -18,7 +18,7 @@
     </dict></array>
     <key>LSRequiresIPhoneOS</key><true/>
     <key>NSLocationWhenInUseUsageDescription</key><string>已授权后，记录页会单次定位显示当前地图，不保存预览位置。开始行程或待命后持续定位，可在锁屏时继续。联动开录默认向已绑定相机推送位置，可在相机设置关闭或选择连接后提前推送。暂停或结束后停止定位。</string>
-    <key>NSLocalNetworkUsageDescription</key><string>连接你配置的途影服务器查询高德地点，并在你确认后上传行程。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>连接你配置的途影服务器查询高德地点、检测相机家庭网络，在你确认后上传行程。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key><true/>
