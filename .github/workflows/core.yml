@@ -1,0 +1,16 @@
+name: TrailCore checks
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse app and widget sources
+        run: swiftc -frontend -parse App/*.swift
+      - name: Run Swift package tests
+        run: swift test
