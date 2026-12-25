@@ -68,7 +68,7 @@ struct NetworkPacket: Equatable {
 // No credentials are kept in the state machine, including while awaiting a reply.
 struct CameraNetwork {
     enum Phase: Equatable {
-        case idle, opening, pairing, approval, authorized, preparing, credentials, joining, accepted, leaving
+        case idle, subscribing, arming, settling, opening, pairing, approval, authorized, preparing, credentials, joining, accepted, leaving
         case finished(String)
 
         var active: Bool {
@@ -92,6 +92,10 @@ struct CameraNetwork {
     private var heartbeat: TimeInterval = 0
     private var lastWrite: TimeInterval = 0
     private var identifier = ""
+    private(set) var attempts = 0
+    private(set) var replies = 0
+    private var mismatchedReply = false
+    private var pairUntil: TimeInterval = 0
     private var result = ""
     private var macSequence: UInt16?
     private var macAttempts = 0
@@ -133,23 +137,58 @@ struct CameraNetwork {
         return request(0xf0,0,0x2b,[4,0],at:now)
     }
 
-    mutating func begin(identifier: String, at now: TimeInterval) -> NetworkPacket? {
-        guard !phase.active, identifier.utf8.count == 32 else { return nil }
+    mutating func prepareTransport(identifier: String, subscribe: Bool, at now: TimeInterval) {
+        guard !phase.active, identifier.utf8.count == 32 else { return }
         self.identifier = identifier
+        attempts = 0
+        replies = 0
+        mismatchedReply = false
         result = ""
-        phase = .opening
-        deadline = now + 0.15
-        return keepAlive(now)
+        phase = subscribe ? .subscribing : .arming
+        deadline = now + 5
+    }
+
+    mutating func subscribed(at now: TimeInterval) {
+        guard phase == .subscribing else { return }
+        phase = .arming
+        deadline = now + 5
+    }
+
+    mutating func armed(at now: TimeInterval) {
+        guard phase == .arming else { return }
+        phase = .settling
+        deadline = now + 0.2
+    }
+
+    private mutating func pair(at now: TimeInterval) -> NetworkPacket {
+        attempts += 1
+        phase = .pairing
+        deadline = now + 2.5
+        // Pairing uses the same transaction number across retries.
+        pending = 0x8092
+        lastWrite = now
+        return NetworkPacket(sender:2, receiver:7, sequence:pending, flags:0x40, group:7, command:0x45,
+                             payload:Self.string(identifier) + Self.string("tyng"))
     }
 
     mutating func tick(at now: TimeInterval) -> NetworkPacket? {
         guard phase.active else { return nil }
         if now >= deadline {
             switch phase {
+            case .subscribing: return leave("相机未确认蓝牙通知订阅，请重新连接相机。",at:now)
+            case .arming: return leave("相机未确认配网通道初始化，请重新连接相机。",at:now)
+            case .settling:
+                phase = .opening
+                deadline = now + 0.15
+                return keepAlive(now)
             case .opening:
-                phase = .pairing
-                let body = Self.string(identifier) + Self.string("tyng")
-                return request(7,7,0x45,body,at:now,wait:8)
+                pairUntil = now + 8
+                return pair(at:now)
+            case .pairing:
+                if attempts < 3 && now < pairUntil { return pair(at:now) }
+                let why = mismatchedReply ? "握手回复格式或序号不匹配" :
+                    (replies == 0 ? "未收到有效配网数据" : "收到蓝牙数据，但没有配对应答")
+                return leave(why + "。尚未发送 Wi-Fi 密码，请重新连接相机。",at:now)
             case .authorized:
                 phase = .preparing
                 return request(8,2,0xe1,[0x1a],at:now,wait:10)
@@ -157,12 +196,15 @@ struct CameraNetwork {
                 phase = .finished(result + " 请在机身确认已恢复普通录像。")
                 return nil
             case .approval: return leave("机身确认超时。",at:now)
-            case .pairing: return leave("配网握手超时，请关闭 DJI Mimo 后重试。",at:now)
             case .credentials: return leave("长时间没有输入，已取消配网。",at:now)
             case .joining: return leave("相机未确认联网，请检查密码和 Wi-Fi 频段。",at:now)
             case .preparing: return leave("相机未确认进入直播准备模式。",at:now)
             default: break
             }
+        }
+        switch phase {
+        case .subscribing, .arming, .settling, .opening, .pairing: return nil
+        default: break
         }
         // Do not share the state-changing command's sequence or deadline with a read.
         if phase == .accepted, stationMAC == nil, now >= nextRead, now - lastWrite > 0.15 {
@@ -204,6 +246,12 @@ struct CameraNetwork {
     mutating func receive(_ packet: NetworkPacket, at now: TimeInterval) -> NetworkPacket? {
         guard phase.active, packet.receiver == 2 else { return nil }
         let body = packet.payload
+        let response = [UInt8(0x80), 0xa0, 0xc0].contains(packet.flags)
+        if phase == .pairing {
+            replies += 1
+            if packet.sender == 7, packet.group == 7, packet.command == 0x45,
+               !response || packet.sequence != pending { mismatchedReply = true }
+        }
         if packet.flags == 0x40, packet.sender == 7, packet.group == 7, packet.command == 0x46,
            phase == .approval || phase == .pairing {
             guard body == [1] else { return leave("相机未同意配网。",at:now) }
@@ -221,7 +269,7 @@ struct CameraNetwork {
             macSequence = nil
             return nil
         }
-        guard packet.flags == 0xc0, packet.sequence == pending else { return nil }
+        guard packet.sequence == pending, packet.flags == 0xc0 || (phase == .pairing && response) else { return nil }
         switch (phase, packet.sender, packet.group, packet.command) {
         case (.pairing,7,7,0x45):
             if body.starts(with:[0,1]) { phase = .authorized; deadline = now + 0.2 }

@@ -24,7 +24,7 @@ struct CameraHeader: View {
                             Image(systemName:"chevron.right").font(.caption)
                         }
                         Spacer(minLength:0)
-                        Image(systemName:"square.stack.3d.up").foregroundStyle(Color.lime)
+                        Label("多机位",systemImage:"square.stack.3d.up").font(.caption.bold()).foregroundStyle(Color.lime).lineLimit(1).layoutPriority(1)
                         if camera.ready, let power = camera.reading?.battery {
                             Image(systemName:power <= 20 ? "battery.25" : "battery.75")
                                 .foregroundStyle(power <= 20 ? Color.orange : .lime)

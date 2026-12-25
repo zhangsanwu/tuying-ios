@@ -238,7 +238,17 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard peripheral === peer, characteristic === writer else { return }
+        guard peripheral === peer else { return }
+        if characteristic === networkReader {
+            guard networkPhase == .arming else { return }
+            guard error == nil else {
+                networkInterrupted("相机未接受配网通道初始化。请确认机身空闲并重新连接。")
+                return
+            }
+            finishArming("初始化已确认")
+            return
+        }
+        guard characteristic === writer else { return }
         pendingWrites = max(0, pendingWrites - 1)
         if error != nil && networkPhase.active {
             networkInterrupted("蓝牙写入失败，请检查相机模式后重试。")
@@ -383,11 +393,21 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard writer != nil, let reader = service.characteristics?.first(where:{$0.uuid == notify}) else {
             close("相机未提供状态通道"); return
         }
+        networkReader = reader
         peripheral.setNotifyValue(true,for:reader)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
         guard peripheral === peer else { return }
+        if c === writer {
+            guard networkPhase == .subscribing else { return }
+            // FFF5 notifications are optional. FFF4 stays subscribed for remote control.
+            network.subscribed(at:uptime)
+            applyNetwork(nil)
+            armNetworkChannel()
+            return
+        }
+        guard c === networkReader else { return }
         guard c.isNotifying else { close("无法订阅相机状态"); return }
         let known = bound == peripheral.identifier.uuidString
         let code = UInt16.random(in:1000...9999)
@@ -415,13 +435,15 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
-        guard peripheral === peer, c.uuid == notify, let data = c.value else { return }
+        guard peripheral === peer, c === networkReader || c === writer, error == nil, let data = c.value else { return }
         if networkPhase.active {
-            for frame in networkDecoder.feed(data) {
+            let frames = c === networkReader ? networkDecoder.feed(data) : writerDecoder.feed(data)
+            for frame in frames {
                 let response = network.receive(frame,at:uptime)
                 applyNetwork(response)
             }
         }
+        guard c === networkReader else { return }
         for frame in decoder.feed(data) {
             if frame.group == 0 && frame.command == 25 {
                 if frame.reply {
@@ -510,6 +532,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         ready = false
         if hadConnection { owner?.cameraEvent(CameraEvent(kind:.lost,date:Date(),slot:slot)) }
         verified = false
+        networkReader = nil
         writer = nil
         decoder = OsmoDecoder()
         pendingWrites = 0
@@ -552,6 +575,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         movie = MovieClock()
         verified = false
         lost = false
+        networkReader = nil
         writer = nil
         detector = RecordingDetector()
         decoder = OsmoDecoder()
@@ -566,7 +590,10 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     // Home Wi-Fi uses the same verified peripheral, never a second scan by name.
     @Published private(set) var networkPhase: CameraNetwork.Phase = .idle
     private var network = CameraNetwork()
+    private var networkReader: CBCharacteristic?
     private var networkDecoder = NetworkPacket.Decoder()
+    private var writerDecoder = NetworkPacket.Decoder()
+    @Published private(set) var networkDiagnostics = ""
     private var networkTimer: Task<Void,Never>?
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
@@ -582,16 +609,51 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         return nil
     }
 
+    private func armNetworkChannel() {
+        guard networkPhase == .arming else { return }
+        guard let peer, let reader = networkReader, reader.isNotifying else {
+            networkInterrupted("相机状态通道已断开，请重新连接。")
+            return
+        }
+        let setup = Data([0x01,0x00])
+        if reader.properties.contains(.write) {
+            peer.writeValue(setup,for:reader,type:.withResponse)
+        } else if reader.properties.contains(.writeWithoutResponse) {
+            guard peer.canSendWriteWithoutResponse else {
+                networkInterrupted("初始化时蓝牙繁忙，请稍后重试。")
+                return
+            }
+            peer.writeValue(setup,for:reader,type:.withoutResponse)
+            finishArming("初始化已提交")
+        } else {
+            finishArming("状态通道只读")
+        }
+    }
+
+    private func finishArming(_ note: String) {
+        let channels = writer?.isNotifying == true ? "双通道" : "单通道"
+        networkDiagnostics = channels + " · " + note
+        network.armed(at:uptime)
+        applyNetwork(nil)
+    }
+
     func beginNetwork() {
         guard !networkPhase.active, networkBlocker == nil else { return }
         let key = "osmo.network.client"
         let defaults = UserDefaults.standard
         let id = defaults.string(forKey:key) ?? UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
         defaults.set(id,forKey:key)
+        guard let peer, let writer else { return }
         networkDecoder = NetworkPacket.Decoder()
+        writerDecoder = NetworkPacket.Decoder()
+        networkDiagnostics = ""
+        let subscribe = !writer.isNotifying && (writer.properties.contains(.notify) || writer.properties.contains(.indicate))
+        network.prepareTransport(identifier:id,subscribe:subscribe,at:uptime)
+        guard network.phase.active else { return }
         watchdog?.cancel()
-        let packet = network.begin(identifier:id,at:uptime)
-        applyNetwork(packet)
+        applyNetwork(nil)
+        if subscribe { peer.setNotifyValue(true,for:writer) }
+        else { armNetworkChannel() }
         guard networkPhase.active else { return }
         networkTimer = Task { [weak self] in
             while !Task.isCancelled {
@@ -648,11 +710,20 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if failed != stationReadFailed { stationReadFailed = failed }
         if networkPhase != network.phase {
             let needsRefresh = networkPhase.mayHaveSwitched
+            if networkPhase == .pairing, case .finished = network.phase {
+                networkDiagnostics += " · \(network.attempts) 次握手 · \(network.replies) 条有效回包"
+            } else if network.phase == .authorized || network.phase == .approval {
+                networkDiagnostics = ""
+            }
             networkPhase = network.phase
             if !networkPhase.active {
                 networkTimer?.cancel()
                 networkTimer = nil
                 networkDecoder = NetworkPacket.Decoder()
+                writerDecoder = NetworkPacket.Decoder()
+                if let peer, let writer, writer.isNotifying, peer.state == .connected {
+                    peer.setNotifyValue(false,for:writer)
+                }
                 if needsRefresh { lastReading = .distantPast }
                 if ready { timeout(12) }
             }

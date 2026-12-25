@@ -85,9 +85,12 @@ struct CameraNetworkView: View {
         case .idle, .finished:
             if case .finished(let note) = phase {
                 Label(note,systemImage:"info.circle").foregroundStyle(.secondary)
+                if !camera.networkDiagnostics.isEmpty {
+                    Text(camera.networkDiagnostics).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Text("让相机加入家里的无线网络").font(.title3.bold())
-            Text("请先关闭 DJI Mimo。相机会暂时进入「直播准备」，不会开始直播。配网期间此机位暂停遥控和 GPS 推送。")
+            Text("请保持相机空闲，按机身提示确认。相机会暂时进入「直播准备」，不会开始直播。配网期间此机位暂停遥控和 GPS 推送。")
             Text("仅在可信环境使用。相机联网后，局域网内其他设备可能访问相机素材。").font(.footnote).foregroundStyle(.orange)
             TimelineView(.periodic(from:.now,by:1)) { _ in
                 let reason = camera.networkBlocker
@@ -137,6 +140,8 @@ struct CameraNetworkView: View {
         case .approval:
             Label("请在机身确认配对",systemImage:"camera").font(.headline)
             Text("请核对所选机位，确认机身上显示的 TYNG 配对请求。")
+        case .subscribing: ProgressView("正在订阅蓝牙配网通知…")
+        case .arming, .settling: ProgressView("正在初始化配网通道…")
         case .opening, .pairing, .authorized: ProgressView("正在与相机建立配网连接…")
         case .preparing: ProgressView("正在等待相机确认直播准备模式…")
         case .joining: ProgressView("等待相机加入网络，最长约 40 秒…")
