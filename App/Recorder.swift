@@ -55,6 +55,17 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         request()
     }
 
+    func prepareCameraGPS() {
+        guard camera.preflight, camera.canSwitch, camera.fresh, !linked, !busy,
+              !requesting, !blocked, UIApplication.shared.applicationState == .active else { return }
+        if active {
+            cameraStatus = "已连接"
+            camera.shareGPS(true)
+        } else if trip == nil {
+            arm()
+        }
+    }
+
     func arm() {
         guard camera.ready, !camera.recording, !blocked, !requesting, trip == nil,
               UIApplication.shared.applicationState == .active else { return }
@@ -66,6 +77,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     func cameraUnavailable() {
         guard linked else { return }
         physicalTrigger = nil
+        camera.shareGPS(false)
         cameraStatus = nil
         if standby != nil {
             standby = nil
@@ -91,7 +103,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                     draft = TripPlaces()
                     standby = nil
                 }
-                if active && !camera.gpsSharing && trip?.cameraEvents.contains(where: { $0.kind == .start }) != true {
+                if active && !camera.gpsSharing && !camera.sessionOptOut && trip?.cameraEvents.contains(where: { $0.kind == .start }) != true {
                     camera.shareGPS(camera.pushOnRecord)
                 }
                 cameraStatus = "录像中"
@@ -385,7 +397,9 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 gps.showsBackgroundLocationIndicator = true
                 gps.allowsBackgroundLocationUpdates = true
                 gps.startUpdatingLocation()
-                if linked { camera.refreshGPS() }
+                if standby != nil && camera.preflight && !camera.sessionOptOut {
+                    camera.shareGPS(true)
+                } else if linked { camera.refreshGPS() }
                 recenter += 1
                 live.refresh(self, start: true)
                 if let event = physicalTrigger {

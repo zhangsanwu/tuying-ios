@@ -82,6 +82,7 @@ struct CaptureButtons: View {
         if r.requesting { return "等待定位授权" }
         if !camera.ready { return r.active ? "手机继续记录行程" : camera.bound == nil ? "先打开相机电源，也可仅记录行程" : "请手动开机后重新连接" }
         if let warning = camera.reading?.warning { return warning }
+        if r.standby != nil && camera.gpsSharing { return "待命 · " + camera.gpsStatus }
         if r.standby != nil { return "联动待命 · 按机身录像键即可开始" }
         if paused { return "请先恢复行程" }
         if photo { return "拍照不会启动行程" }

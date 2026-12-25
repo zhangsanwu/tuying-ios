@@ -184,6 +184,14 @@ final class TrailTests: XCTestCase {
         XCTAssertNil(receipts.receive(reply(12),at:t))
     }
 
+    func testGPSPreflightRequiresConsentForCurrentCamera() {
+        XCTAssertFalse(CameraGPS.preflight(enabled: true, bound: nil, consent: nil))
+        XCTAssertFalse(CameraGPS.preflight(enabled: true, bound: "A", consent: nil))
+        XCTAssertFalse(CameraGPS.preflight(enabled: true, bound: "B", consent: "A"))
+        XCTAssertFalse(CameraGPS.preflight(enabled: false, bound: "A", consent: "A"))
+        XCTAssertTrue(CameraGPS.preflight(enabled: true, bound: "A", consent: "A"))
+    }
+
     func testGPSFreshnessPauseAndReconnection() throws {
         var feed = CameraGPS()
         let p = fix(0,0)

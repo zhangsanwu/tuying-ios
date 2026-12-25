@@ -23,9 +23,33 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var pushOnRecord = UserDefaults.standard.object(forKey:"osmo.push") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(pushOnRecord,forKey:"osmo.push")
-            if owner?.trip != nil && owner?.linked == true { shareGPS(pushOnRecord) }
+            if !pushOnRecord && consent != nil && consent == bound { setPreflight(false) }
+            if owner?.linked == true && (owner?.trip != nil || !pushOnRecord) { toggleSessionGPS(pushOnRecord) }
         }
     }
+    @Published private var consent = UserDefaults.standard.string(forKey:"osmo.preflight")
+    var preflight: Bool { CameraGPS.preflight(enabled:pushOnRecord, bound:bound, consent:consent) }
+    private(set) var sessionOptOut = false
+
+    func setPreflight(_ enabled: Bool) {
+        consent = enabled && pushOnRecord ? bound : nil
+        UserDefaults.standard.set(consent, forKey:"osmo.preflight")
+        if preflight {
+            sessionOptOut = false
+            if owner?.standby != nil || (owner?.linked == true && owner?.active == true) { shareGPS(true) }
+            else { owner?.prepareCameraGPS() }
+        } else if owner?.standby != nil {
+            owner?.cameraUnavailable()
+        } else if owner?.active == true && owner?.trip?.cameraEvents.isEmpty == true && gpsSharing {
+            shareGPS(false)
+        }
+    }
+
+    func toggleSessionGPS(_ enabled: Bool) {
+        sessionOptOut = !enabled
+        shareGPS(enabled)
+    }
+
     private var autoTarget: UUID?
     private var lastReading = Date.distantPast
     private var receipt: UInt8?
@@ -399,11 +423,13 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 bound = peripheral.identifier.uuidString
                 UserDefaults.standard.set(bound, forKey:"osmo.bound")
                 ready = true
+                let firstConnection = !lost
                 if lost { owner?.cameraEvent(CameraEvent(kind:.restored,date:Date())) }
                 lost = false
                 status = "Action 5 Pro 已连接"
                 gpsError = nil
                 refreshGPS()
+                if firstConnection && value.idle { owner?.prepareCameraGPS() }
             }
             let event = detector.update(frame.body,now:now)
             if detector.recording && value.shooting && value.mode != .photo {
@@ -484,12 +510,14 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         decoder = OsmoDecoder()
         pendingWrites = 0
         submitted = 0
+        sessionOptOut = false
         shareGPS(false)
         status = text
         owner?.cameraUnavailable()
     }
 
     func forget() {
+        setPreflight(false)
         bound = nil
         UserDefaults.standard.removeObject(forKey:"osmo.bound")
         close("已取消本机绑定")
@@ -603,8 +631,13 @@ struct CameraPanel: View {
         if let power = camera.reading?.battery { LabeledContent("电量",value:"\(power)%") }
         Toggle("打开 App 自动连接",isOn:$camera.autoConnect)
         Toggle("开录后自动推送 GPS",isOn:$camera.pushOnRecord)
+        if camera.pushOnRecord {
+            Toggle("连接后提前推送 GPS",isOn:Binding(get:{ camera.preflight },set:{ camera.setPreflight($0) }))
+            Text("仅对这台相机生效。连接空闲相机后自动待命，持续定位并向相机共享位置，增加耗电。等 GPS 已提交再开录，开录前不创建行程。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
         if recorder.linked {
-            Toggle("本次推送 GPS",isOn:Binding(get:{ camera.gpsSharing },set:{ camera.shareGPS($0) }))
+            Toggle("本次推送 GPS",isOn:Binding(get:{ camera.gpsSharing },set:{ camera.toggleSessionGPS($0) }))
             if camera.gpsSharing {
                 Label(camera.gpsStatus, systemImage: camera.gpsError != nil ? "exclamationmark.triangle.fill" :
                       camera.gpsConfirmed ? "checkmark.circle.fill" : "clock.fill")

@@ -2,6 +2,10 @@ import Foundation
 
 /// One recent sensor reading for DJI command 00/17. Never queues a history or changes the GPX.
 struct CameraGPS {
+    static func preflight(enabled: Bool, bound: String?, consent: String?) -> Bool {
+        enabled && bound?.isEmpty == false && bound == consent
+    }
+
     private static let lifetime: TimeInterval = 2.5
     private var measurement: Fix?
     private var payload: [UInt8] = []
