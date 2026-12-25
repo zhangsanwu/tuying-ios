@@ -165,9 +165,9 @@ struct FinishJourneyIntent: AppIntent {
 struct TrailShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent:StartAllFilmingIntent(),phrases:["用\(.applicationName)全部开始录像"],
-                    shortTitle:"全部开录",systemImage:"video.badge.plus")
+                    shortTitle:"全部开录",systemImageName:"video.badge.plus")
         AppShortcut(intent:StopAllFilmingIntent(),phrases:["用\(.applicationName)全部停止录像"],
-                    shortTitle:"全部停录",systemImage:"stop.circle")
+                    shortTitle:"全部停录",systemImageName:"stop.circle")
         AppShortcut(intent:StartFilmingIntent(), phrases:[
             "用\(.applicationName)开始录像", "用\(.applicationName)继续录像"
         ],shortTitle:"开始录像",systemImageName:"video.fill")
