@@ -67,7 +67,7 @@ struct CameraNetworkView: View {
                         camera.endNetwork()
                     }.buttonStyle(ActionStyle(bright:false))
                 }
-                Text("实验功能 · 连接仅在此页面维持。请保持 App 在前台，手机靠近相机。退出或断开蓝牙后，相机可能离开家庭网络。")
+                Text("实验功能 · 收到相机回执前请保持前台。连接后请让手机靠近相机，不要强制退出 App。长时间锁屏或蓝牙中断可能导致相机离线。")
                     .font(.footnote).foregroundStyle(.secondary)
             }.padding(22)
         }
@@ -77,15 +77,23 @@ struct CameraNetworkView: View {
         .onChange(of:phase) { _, next in
             if next == .credentials { focus = .name }
             if next != .credentials { clearFields() }
-            if next.active && oldIdleSetting == nil {
-                oldIdleSetting = UIApplication.shared.isIdleTimerDisabled
-                UIApplication.shared.isIdleTimerDisabled = true
-            } else if !next.active { restoreIdleTimer() }
+            if next.active { keepScreenAwake() }
+            else { restoreIdleTimer() }
         }
         .onChange(of:scene) { _, next in
-            if next == .background { cancelForExit() }
+            if next == .background {
+                clearFields()
+                restoreIdleTimer()
+                camera.networkSceneChanged(background:true)
+            } else if next == .active {
+                camera.networkSceneChanged(background:false)
+                if phase.active { keepScreenAwake() }
+            }
         }
-        .onDisappear { cancelForExit() }
+        .onDisappear {
+            clearFields()
+            restoreIdleTimer()
+        }
     }
 
     @ViewBuilder private var stage: some View {
@@ -144,7 +152,7 @@ struct CameraNetworkView: View {
                 Text("尚未核对相机 IP。检测时将临时设备校验值发往 \(server)。").font(.footnote).foregroundStyle(.secondary)
                 Button("检测家庭网络") { verify = true }.buttonStyle(ActionStyle())
             }
-            Text("保持本页打开，当前没有直播或传输素材。").font(.footnote).foregroundStyle(.secondary)
+            Text("锁屏或切换应用时会尝试保持连接。当前没有直播或传输素材。").font(.footnote).foregroundStyle(.secondary)
         case .approval:
             Label("请在机身确认配对",systemImage:"camera").font(.headline)
             Text("请核对所选机位，只确认这次操作在机身上显示的 OSMO 配对请求。")
@@ -169,20 +177,21 @@ struct CameraNetworkView: View {
         password = ""
     }
 
+    private func keepScreenAwake() {
+        guard scene != .background, oldIdleSetting == nil else { return }
+        oldIdleSetting = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
     private func restoreIdleTimer() {
         if let oldIdleSetting { UIApplication.shared.isIdleTimerDisabled = oldIdleSetting }
         oldIdleSetting = nil
     }
-
-    private func cancelForExit() {
-        clearFields()
-        restoreIdleTimer()
-        if phase.active { camera.endNetwork("已退出配网页。") }
-    }
 }
 
-
 private struct CameraCheckPanel: View {
+    @Environment(\.scenePhase) private var scene
+    @State private var paused = false
     @ObservedObject var camera: CameraLink
     let server: String
     @State private var status: CameraReachability = .checking
@@ -259,7 +268,21 @@ private struct CameraCheckPanel: View {
                 }
             }
         }.padding().background(Color.tile,in:RoundedRectangle(cornerRadius:18))
-        .task(id:CheckID(refresh:refresh,mac:camera.stationMAC)) { await inspect() }
+        .onChange(of:scene) { _, next in
+            if next == .background {
+                paused = true
+                refresh = UUID()
+                attempt = 0
+                checked = nil
+                status = .checking
+            } else if next == .active && paused {
+                paused = false
+            }
+        }
+        .task(id:CheckID(refresh:refresh,mac:camera.stationMAC,paused:paused)) {
+            guard !paused else { return }
+            await inspect()
+        }
     }
 
     private func restart() {
@@ -308,6 +331,7 @@ private struct CameraCheckPanel: View {
     private struct CheckID: Equatable {
         let refresh: UUID
         let mac: [UInt8]?
+        let paused: Bool
     }
 
     private func row(_ icon:String,_ label:String,_ value:String,_ success:Bool) -> some View {
@@ -320,13 +344,13 @@ private struct CameraCheckPanel: View {
     }
 
     @MainActor private func inspect() async {
-        guard let mac = camera.stationMAC, camera.networkPhase == .accepted else { return }
+        guard !paused, !Task.isCancelled, let mac = camera.stationMAC, camera.networkPhase == .accepted else { return }
         let run = refresh
         for number in 1...5 {
-            guard !Task.isCancelled, run == refresh, camera.networkPhase == .accepted else { return }
+            guard !paused, !Task.isCancelled, run == refresh, camera.networkPhase == .accepted else { return }
             attempt = number
             let value = await CameraNetworkClient.check(server:target,mac:mac,hint:hint)
-            guard !Task.isCancelled, run == refresh, camera.networkPhase == .accepted, camera.stationMAC == mac else { return }
+            guard !paused, !Task.isCancelled, run == refresh, camera.networkPhase == .accepted, camera.stationMAC == mac else { return }
             status = value
             checked = Date()
             if number == 5 || (value != .waiting && value != .unconfirmed) { break }

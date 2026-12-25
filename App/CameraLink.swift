@@ -469,6 +469,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                     }
                 }
             }
+            // Core Bluetooth may deliver this while the app timer is suspended.
+            if networkPhase == .accepted { serviceNetwork() }
             return
         }
         guard !resumeAfterRelease, c === networkReader else { return }
@@ -715,16 +717,35 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         manager.cancelPeripheralConnection(peer)
         networkTimer = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for:.milliseconds(150)) } catch { return }
-                guard let self, self.networkPhase.active else { return }
-                if self.networkPhase != .leaving && !self.canContinueSetup {
-                    self.endNetwork("相机或行程状态已改变，已取消配网。")
-                } else {
-                    let next = self.network.tick(at:self.uptime)
-                    self.applyNetwork(next)
-                }
+                let delay = self?.networkPhase == .accepted ? 500 : 150
+                do { try await Task.sleep(for:.milliseconds(delay)) } catch { return }
+                guard let self, !Task.isCancelled, self.networkPhase.active else { return }
+                self.serviceNetwork()
             }
         }
+    }
+
+    func networkSceneChanged(background: Bool) {
+        if background && networkPhase.requiresForeground {
+            endNetwork("相机尚未确认联网，切至后台已取消配网。请在前台重新连接。")
+        } else if networkPhase == .accepted {
+            serviceNetwork()
+        }
+    }
+
+    private func serviceNetwork() {
+        guard networkPhase.active else { return }
+        if networkPhase != .leaving && !canContinueSetup {
+            endNetwork("相机或行程状态已改变，已取消配网。")
+            return
+        }
+        // Wait for a writable link before consuming the next heartbeat or identity read.
+        if networkPhase == .accepted {
+            guard setupBluetoothConnected, let peer, let writer, pendingWrites == 0 else { return }
+            if writer.properties.contains(.writeWithoutResponse) && !peer.canSendWriteWithoutResponse { return }
+        }
+        let next = network.tick(at:uptime)
+        applyNetwork(next)
     }
 
     private var canContinueSetup: Bool {
@@ -917,7 +938,9 @@ struct DevicePanel: View {
         .presentationCornerRadius(30)
         .onAppear { if !camera.ready && !camera.connecting && !camera.scanning { camera.scan(recorder) } }
         .onDisappear { if !camera.ready && (camera.scanning || camera.pairing != nil) { camera.close() } }
-        .sheet(isPresented:$showNetwork) {
+        .sheet(isPresented:$showNetwork, onDismiss: {
+            camera.endNetwork("已退出配网页。")
+        }) {
             CameraNetworkView(camera:camera)
         }
         .confirmationDialog("下次连接时需重新核对确认码",isPresented:$forget,titleVisibility:.visible) {

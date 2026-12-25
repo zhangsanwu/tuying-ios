@@ -77,6 +77,9 @@ struct CameraNetwork {
             default: return true
             }
         }
+        // Only a confirmed join may stay open. An explicit exit still calls leave().
+        var requiresForeground: Bool { active && self != .accepted && self != .leaving }
+
         var mayHaveSwitched: Bool {
             switch self {
             case .preparing, .credentials, .joining, .accepted, .leaving: return true

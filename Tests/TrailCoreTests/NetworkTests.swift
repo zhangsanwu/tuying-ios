@@ -248,6 +248,43 @@ final class NetworkTests: XCTestCase {
         XCTAssertEqual(flow.decoded,0)
     }
 
+    func testBackgroundOnlyRetainsConfirmedJoin() throws {
+        var flow = try ready()
+        XCTAssertTrue(flow.phase.requiresForeground)
+        let join = try XCTUnwrap(flow.join(name:"Demo",password:"test-only",at:2))
+        XCTAssertTrue(flow.phase.requiresForeground)
+        _ = flow.receive(reply(join,[0,0]),at:3)
+        XCTAssertFalse(flow.phase.requiresForeground)
+        let read = try XCTUnwrap(flow.tick(at:3.5))
+        _ = flow.receive(reply(read,[0,2,1,2,3,4,5]),at:3.6)
+
+        // Multiple wake sources after suspension must not burst writes or resend credentials.
+        XCTAssertEqual(flow.tick(at:90)?.command,0x2b)
+        XCTAssertNil(flow.tick(at:90.01))
+        XCTAssertNil(flow.tick(at:92))
+        XCTAssertEqual(flow.tick(at:93)?.command,0x2b)
+        XCTAssertEqual(flow.phase,.accepted)
+        XCTAssertEqual(flow.stationMAC,[2,1,2,3,4,5])
+        let leave = try XCTUnwrap(flow.leave("退出",at:94))
+        XCTAssertEqual(leave.command,0xe1)
+        XCTAssertEqual(leave.payload,[1])
+        XCTAssertFalse(flow.phase.requiresForeground)
+        XCTAssertNil(flow.stationMAC)
+        _ = flow.receive(reply(leave,[0]),at:95)
+        XCTAssertFalse(flow.phase.active)
+        XCTAssertNil(flow.tick(at:150))
+    }
+
+    func testInterruptedJoinCannotResumeFromLateReply() throws {
+        var flow = try ready()
+        let join = try XCTUnwrap(flow.join(name:"Demo",password:"test-only",at:2))
+        if flow.phase.requiresForeground { _ = flow.leave("后台",at:3) }
+        _ = flow.receive(reply(join,[0,0]),at:4)
+        XCTAssertEqual(flow.phase,.leaving)
+        XCTAssertNil(flow.tick(at:5))
+        XCTAssertNil(flow.stationMAC)
+    }
+
     func testNetworkInputUsesUTF8ByteLengths() {
         XCTAssertNil(CameraNetwork.validation(String(repeating:"a",count:32),String(repeating:"b",count:63)))
         XCTAssertNotNil(CameraNetwork.validation(String(repeating:"家",count:11),"test-only"))
