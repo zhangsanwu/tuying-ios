@@ -164,3 +164,38 @@ GPX 轨道扩展记录手机收到录像、停录、断连和重连的 UTC 时�
 请在前台完成配网，等到「相机已回执」再锁屏或切换应用。回执前进入后台会取消配网并清空输入。回执后，途影保留配网蓝牙连接，收到蓝牙通知或回到前台时检查是否需要发送心跳。已开启 IP 检测时，回到前台会重新向所选服务器核实相机，检测关闭时不会自动请求。
 
 iOS 可能暂停或终止后台应用，无法保证心跳间隔或长期在线。请保持蓝牙开启、手机靠近相机。结束时点「断开家庭 Wi-Fi，恢复录像模式」。此功能不会开启行程定位、直播或素材同步。
+
+## 1.12.0 单机位实时预览（实验）
+
+1. 在「记录 → 多机位」绑定 Action 5 Pro。请在停车时操作，保持普通录像模式，退出「连接家庭 Wi-Fi」和 DJI Mimo。
+2. 点记录页地图左下角「实时预览」，选择一个机位。到相机「系统设置 → 无线连接 → 无线信息」核对热点，在 iPhone「设置 → Wi-Fi」连接该热点。密码仅在系统设置中填写。
+3. 回到途影点「已连接…热点，开始预览」，允许本地网络访问。若相机提示确认连接，请核对本次操作。切换机位需手动切换热点，App 只接收当前热点的画面，不会根据 IP 识别机位。首次绑定或改变角度后请核对实景。
+4. 点「停止预览」或「地图」关闭取景。退到后台、打开多机位设置或离开记录页会停止取景。手机回连其他网络请使用系统设置。
+
+本地直连限定相机默认网段和 192.168.2.1。取景通过 Wi-Fi 接收 H.264，显示收到的分辨率。预览不写本地文件、不发起直播、不修改原片设置。画面上方的机位选择只作用于取景，下面的开停录仍由原有多机位控制决定，GPX 和蓝牙 GPS 推送保持原逻辑。相机固件能否同时维持取景、蓝牙和内录需真机测试。若蓝牙状态异常，先停止预览并检查各机位。相机热点可能影响手机访问途影服务器。
+
+预览协议实现参考 [RB14/dji-vcam](https://github.com/RB14/dji-vcam) 的 Action 5 Pro 实测和传输层实现。以下许可适用于相关参考代码。
+
+```text
+MIT License
+
+Copyright (c) 2026 razboy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

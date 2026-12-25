@@ -151,7 +151,8 @@ struct RecordPage: View {
             let compact = geo.size.height < 664
             ScrollView {
                 VStack(spacing:0) {
-                    map.frame(height:max(178,geo.size.height - (compact ? 355 : 405)))
+                    CameraPreviewArea(showCameras:$cameraSheet,map:map)
+                        .frame(height:max(178,geo.size.height - (compact ? 355 : 405)))
                     if let saved = r.justSaved {
                         savedView(saved)
                     } else {
