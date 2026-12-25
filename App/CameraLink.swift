@@ -76,8 +76,9 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var waitingSequence: UInt16?
     private var sawIdle = false
     private(set) var session = UUID()
-    var fresh: Bool { ready && Date().timeIntervalSince(lastReading) < 3 }
-    var canSwitch: Bool { ready && !recording && pending == nil && reading?.idle == true }
+    private var currentStatus: Bool { ready && Date().timeIntervalSince(lastReading) < 3 }
+    var fresh: Bool { !networkPhase.active && currentStatus }
+    var canSwitch: Bool { !networkPhase.active && ready && !recording && pending == nil && reading?.idle == true }
 
     func reconnectBound(_ recorder: Recorder, explicit: Bool = false) {
         guard autoConnect || explicit, !ready, peer == nil, !scanning,
@@ -197,6 +198,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     private func pushGPS() {
+        guard !networkPhase.active else { return }
         guard gpsSharing, ready, verified, let peer, let writer, peer.state == .connected,
               let owner, owner.linked, !owner.denied, !owner.requesting,
               owner.standby != nil || owner.active else { return }
@@ -238,6 +240,10 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === peer, characteristic === writer else { return }
         pendingWrites = max(0, pendingWrites - 1)
+        if error != nil && networkPhase.active {
+            networkInterrupted("蓝牙写入失败，请检查相机模式后重试。")
+            return
+        }
         if error != nil && gpsSharing && ready && gpsError == nil {
             gpsConfirmed = false
             gpsStatus = "蓝牙写入失败，正在重试"
@@ -410,6 +416,12 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         guard peripheral === peer, c.uuid == notify, let data = c.value else { return }
+        if networkPhase.active {
+            for frame in networkDecoder.feed(data) {
+                let response = network.receive(frame,at:uptime)
+                applyNetwork(response)
+            }
+        }
         for frame in decoder.feed(data) {
             if frame.group == 0 && frame.command == 25 {
                 if frame.reply {
@@ -437,8 +449,12 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 continue
             }
             guard verified, frame.group == 29, frame.command == 2, !frame.reply, frame.body.count>=7 else { continue }
-            timeout(12)
             guard let value = CameraReadout(frame.body) else { continue }
+            if networkPhase.active && value.shooting {
+                // A physical shutter press always takes priority over setup.
+                networkInterrupted("检测到机身拍摄，配网已取消。")
+            }
+            if !networkPhase.active { timeout(12) }
             let now = Date()
             lastReading = now
             if value != reading { reading = value }
@@ -483,6 +499,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     private func disconnected() {
         guard let peer else { return }
+        networkInterrupted("相机蓝牙已断开，家庭网络连接可能已结束。")
         watchdog?.cancel()
         session = UUID()
         reading = nil
@@ -510,6 +527,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func close(_ text: String = "已断开") {
+        networkInterrupted("连接已关闭，请检查相机模式。")
         if ready && owner?.linked == true && owner?.blocked == false {
             owner?.cameraEvent(CameraEvent(kind:.lost,date:Date(),slot:slot))
         }
@@ -545,6 +563,103 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         owner?.cameraUnavailable(self)
     }
 
+    // Home Wi-Fi uses the same verified peripheral, never a second scan by name.
+    @Published private(set) var networkPhase: CameraNetwork.Phase = .idle
+    private var network = CameraNetwork()
+    private var networkDecoder = NetworkPacket.Decoder()
+    private var networkTimer: Task<Void,Never>?
+    private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    var networkBlocker: String? {
+        guard let owner, verified, ready, let peer, peer.state == .connected,
+              peer.identifier.uuidString == bound else { return "请先连接已绑定的 Action 5 Pro" }
+        if owner.trip != nil { return "请先结束手机行程" }
+        if owner.standby != nil || gpsSharing { return "请先在机位详情底部退出待命" }
+        if owner.requesting || owner.busy || owner.blocked || pending != nil { return "请先完成当前操作" }
+        if owner.filming || owner.uncertain || reading?.shooting == true { return "请先确认所有机位已停录" }
+        if !currentStatus { return "正在等待相机更新状态" }
+        if reading?.mode != .video || reading?.state != 1 { return "请先切换到普通录像模式，并关闭预录" }
+        return nil
+    }
+
+    func beginNetwork() {
+        guard !networkPhase.active, networkBlocker == nil else { return }
+        let key = "osmo.network.client"
+        let defaults = UserDefaults.standard
+        let id = defaults.string(forKey:key) ?? UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
+        defaults.set(id,forKey:key)
+        networkDecoder = NetworkPacket.Decoder()
+        watchdog?.cancel()
+        let packet = network.begin(identifier:id,at:uptime)
+        applyNetwork(packet)
+        guard networkPhase.active else { return }
+        networkTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.milliseconds(150)) } catch { return }
+                guard let self, self.networkPhase.active else { return }
+                if self.networkPhase == .authorized, let reason = self.networkBlocker {
+                    self.endNetwork(reason)
+                } else {
+                    let next = self.network.tick(at:self.uptime)
+                    self.applyNetwork(next)
+                }
+            }
+        }
+    }
+
+    func joinNetwork(name: String, password: String) {
+        guard networkPhase == .credentials, pending == nil, !recording,
+              owner?.trip == nil, owner?.standby == nil,
+              UIApplication.shared.applicationState == .active else {
+            endNetwork("当前状态已改变，请重新配网。")
+            return
+        }
+        let packet = network.join(name:name,password:password,at:uptime)
+        applyNetwork(packet)
+    }
+
+    func endNetwork(_ reason: String = "配网已结束。") {
+        guard networkPhase.active else { return }
+        if recording || reading?.shooting == true {
+            networkInterrupted("机身正在拍摄，请手动确认网络状态。")
+            return
+        }
+        let packet = network.leave(reason,at:uptime)
+        applyNetwork(packet)
+    }
+
+    private func networkInterrupted(_ reason: String) {
+        guard network.phase.active else { return }
+        network.interrupted(reason)
+        applyNetwork(nil)
+    }
+
+    private func applyNetwork(_ packet: NetworkPacket?) {
+        if networkPhase != network.phase {
+            let needsRefresh = networkPhase.mayHaveSwitched
+            networkPhase = network.phase
+            if !networkPhase.active {
+                networkTimer?.cancel()
+                networkTimer = nil
+                networkDecoder = NetworkPacket.Decoder()
+                if needsRefresh { lastReading = .distantPast }
+                if ready { timeout(12) }
+            }
+        }
+        guard let packet, networkPhase.active else { return }
+        guard verified, ready, let peer, peer.state == .connected, peer.identifier.uuidString == bound,
+              let writer else { networkInterrupted("相机连接已变更，请重新连接。"); return }
+        let mode: CBCharacteristicWriteType = writer.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+        let data = packet.encode()
+        guard data.count <= peer.maximumWriteValueLength(for:mode),
+              mode == .withoutResponse ? peer.canSendWriteWithoutResponse : pendingWrites == 0 else {
+            networkInterrupted("蓝牙通道繁忙或数据过长，请在机身检查模式后重试。")
+            return
+        }
+        if mode == .withResponse { pendingWrites += 1 }
+        peer.writeValue(data,for:writer,type:mode)
+    }
+
     func forget() {
         setPreflight(false)
         bound = nil
@@ -564,6 +679,7 @@ struct DevicePanel: View {
     @Environment(\.openURL) private var openURL
     @State private var forget = false
     @State private var disconnect = false
+    @State private var showNetwork = false
 
     private var heading: String {
         if camera.ready { return camera.title }
@@ -612,6 +728,9 @@ struct DevicePanel: View {
         .presentationCornerRadius(30)
         .onAppear { if !camera.ready && !camera.connecting && !camera.scanning { camera.scan(recorder) } }
         .onDisappear { if !camera.ready && (camera.scanning || camera.pairing != nil) { camera.close() } }
+        .sheet(isPresented:$showNetwork) {
+            CameraNetworkView(camera:camera)
+        }
         .confirmationDialog("下次连接时需重新核对确认码",isPresented:$forget,titleVisibility:.visible) {
             Button("解除绑定",role:.destructive) { camera.forget() }
         }
@@ -662,6 +781,15 @@ struct DevicePanel: View {
         Label("已连接",systemImage:"checkmark").font(.title3.bold()).foregroundStyle(Color.lime)
         LabeledContent("相机状态",value:camera.recording ? "录像中" : camera.status)
         if let power = camera.reading?.battery { LabeledContent("电量",value:"\(power)%") }
+        Button { showNetwork = true } label: {
+            HStack {
+                Image(systemName:"wifi").foregroundStyle(Color.lime)
+                Text("连接家庭 Wi-Fi").font(.headline)
+                Spacer()
+                Text("实验").font(.caption).foregroundStyle(.secondary)
+                Image(systemName:"chevron.right").font(.footnote)
+            }.padding(14).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:15))
+        }.buttonStyle(.plain)
         Toggle("打开 App 自动连接",isOn:$camera.autoConnect)
         Toggle("开录后自动推送 GPS",isOn:$camera.pushOnRecord)
         if camera.pushOnRecord {
@@ -778,6 +906,7 @@ private struct CameraRow: View {
     let shutter: (Bool) -> Void
 
     private var detail: String {
+        if link.networkPhase.active { return "家庭 Wi-Fi 配网中" }
         guard link.fresh else { return link.connecting ? "连接中" : link.ready ? "状态过期" : "未连接" }
         let battery = link.reading?.battery.map { " · \($0)%" } ?? ""
         if link.recording { return "录像中 " + MovieClock.text(link.movie.duration(at:now)) + battery }

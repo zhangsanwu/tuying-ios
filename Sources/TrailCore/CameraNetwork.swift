@@ -1,0 +1,208 @@
+import Foundation
+
+// Separate from the R SDK (0xaa) remote control stream on the same BLE characteristic.
+// Wire format and Action 5 Pro interoperability notes: RB14/dji-vcam, protocol-notes §3.13.
+struct NetworkPacket: Equatable {
+    let sender, receiver: UInt8
+    let sequence: UInt16
+    let flags, group, command: UInt8
+    let payload: [UInt8]
+
+    private static func checksum(_ bytes: ArraySlice<UInt8>, seed: UInt16, polynomial: UInt16) -> UInt16 {
+        var crc = seed
+        for byte in bytes {
+            crc ^= UInt16(byte)
+            for _ in 0..<8 { crc = (crc >> 1) ^ (crc & 1 == 1 ? polynomial : 0) }
+        }
+        return crc
+    }
+    private static func headerCRC(_ bytes: ArraySlice<UInt8>) -> UInt8 {
+        UInt8(checksum(bytes,seed:0x77,polynomial:0x8c))
+    }
+    private static func trailer(_ bytes: ArraySlice<UInt8>) -> [UInt8] {
+        OsmoFrame.bytes(checksum(bytes,seed:0x3692,polynomial:0x8408))
+    }
+
+    func encode() -> Data {
+        var bytes: [UInt8] = [0x55]
+        bytes += OsmoFrame.bytes(UInt16(0x400 + 13 + payload.count))
+        bytes.append(Self.headerCRC(bytes[...]))
+        bytes += [sender,receiver]
+        bytes += OsmoFrame.bytes(sequence)
+        bytes += [flags,group,command]
+        bytes += payload
+        bytes += Self.trailer(bytes[...])
+        return Data(bytes)
+    }
+
+    struct Decoder {
+        private var buffer: [UInt8] = []
+        mutating func feed(_ data: Data) -> [NetworkPacket] {
+            var frames: [NetworkPacket] = []
+            buffer.append(contentsOf:data)
+            while buffer.count >= 4 {
+                let word = Int(buffer[1]) | Int(buffer[2]) << 8
+                let size = word & 1023
+                guard buffer[0] == 0x55, word >> 10 == 1, size >= 13,
+                      NetworkPacket.headerCRC(buffer[..<3]) == buffer[3] else {
+                    buffer.removeFirst()
+                    continue
+                }
+                guard buffer.count >= size else { break }
+                let end = size - 2
+                guard NetworkPacket.trailer(buffer[..<end]).elementsEqual(buffer[end..<size]) else {
+                    buffer.removeFirst()
+                    continue
+                }
+                let sequence = UInt16(buffer[6]) | UInt16(buffer[7]) << 8
+                frames.append(NetworkPacket(sender:buffer[4],receiver:buffer[5],sequence:sequence,
+                                            flags:buffer[8],group:buffer[9],command:buffer[10],
+                                            payload:Array(buffer[11..<end])))
+                buffer.removeFirst(size)
+            }
+            return frames
+        }
+    }
+}
+
+// No credentials are kept in the state machine, including while awaiting a reply.
+struct CameraNetwork {
+    enum Phase: Equatable {
+        case idle, opening, pairing, approval, authorized, preparing, credentials, joining, accepted, leaving
+        case finished(String)
+
+        var active: Bool {
+            switch self {
+            case .idle, .finished: return false
+            default: return true
+            }
+        }
+        var mayHaveSwitched: Bool {
+            switch self {
+            case .preparing, .credentials, .joining, .accepted, .leaving: return true
+            default: return false
+            }
+        }
+    }
+
+    private(set) var phase: Phase = .idle
+    private var sequence: UInt16
+    private var pending: UInt16 = 0
+    private var deadline: TimeInterval = 0
+    private var heartbeat: TimeInterval = 0
+    private var lastWrite: TimeInterval = 0
+    private var identifier = ""
+    private var result = ""
+
+    init(seed: UInt16 = .random(in:1...UInt16.max)) { sequence = seed }
+
+    static func validation(_ name: String, _ password: String) -> String? {
+        guard (1...32).contains(name.utf8.count), !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              name.rangeOfCharacter(from:.controlCharacters) == nil else { return "Wi-Fi 名称需占 1–32 个字节" }
+        guard (8...63).contains(password.utf8.count), password.rangeOfCharacter(from:.controlCharacters) == nil
+        else { return "请输入 8–63 字节的家庭 Wi-Fi 密码" }
+        return nil
+    }
+
+    private static func string(_ text: String) -> [UInt8] { [UInt8(text.utf8.count)] + text.utf8 }
+
+    private mutating func request(_ target: UInt8, _ group: UInt8, _ cmd: UInt8, _ body: [UInt8],
+                                  at now: TimeInterval, wait: TimeInterval? = nil) -> NetworkPacket {
+        sequence &+= 1
+        lastWrite = now
+        if let wait { pending = sequence; deadline = now + wait }
+        return NetworkPacket(sender:2, receiver:target, sequence:sequence, flags:0x40,
+                             group:group, command:cmd, payload:body)
+    }
+
+    private mutating func keepAlive(_ now: TimeInterval) -> NetworkPacket {
+        heartbeat = now + 2.5
+        return request(0xf0,0,0x2b,[4,0],at:now)
+    }
+
+    mutating func begin(identifier: String, at now: TimeInterval) -> NetworkPacket? {
+        guard !phase.active, identifier.utf8.count == 32 else { return nil }
+        self.identifier = identifier
+        result = ""
+        phase = .opening
+        deadline = now + 0.15
+        return keepAlive(now)
+    }
+
+    mutating func tick(at now: TimeInterval) -> NetworkPacket? {
+        guard phase.active else { return nil }
+        if now >= deadline {
+            switch phase {
+            case .opening:
+                phase = .pairing
+                let body = Self.string(identifier) + Self.string("tyng")
+                return request(7,7,0x45,body,at:now,wait:8)
+            case .authorized:
+                phase = .preparing
+                return request(8,2,0xe1,[0x1a],at:now,wait:10)
+            case .leaving:
+                phase = .finished(result + " 请在机身确认已恢复普通录像。")
+                return nil
+            case .approval: return leave("机身确认超时。",at:now)
+            case .pairing: return leave("配网握手超时，请关闭 DJI Mimo 后重试。",at:now)
+            case .credentials: return leave("长时间没有输入，已取消配网。",at:now)
+            case .joining: return leave("相机未确认联网，请检查密码和 Wi-Fi 频段。",at:now)
+            case .preparing: return leave("相机未确认进入直播准备模式。",at:now)
+            default: break
+            }
+        }
+        if now >= heartbeat && now - lastWrite > 0.15 && phase != .leaving { return keepAlive(now) }
+        return nil
+    }
+
+    mutating func join(name: String, password: String, at now: TimeInterval) -> NetworkPacket? {
+        guard phase == .credentials, Self.validation(name,password) == nil else { return nil }
+        phase = .joining
+        return request(7,7,0x47,Self.string(name) + Self.string(password),at:now,wait:40)
+    }
+
+    mutating func leave(_ reason: String, at now: TimeInterval) -> NetworkPacket? {
+        guard phase.active, phase != .leaving else { return nil }
+        guard phase.mayHaveSwitched else { phase = .finished(reason); return nil }
+        phase = .leaving
+        result = reason
+        return request(8,2,0xe1,[1],at:now,wait:6)
+    }
+
+    mutating func interrupted(_ reason: String) {
+        if phase.active { phase = .finished(reason) }
+    }
+
+    mutating func receive(_ packet: NetworkPacket, at now: TimeInterval) -> NetworkPacket? {
+        guard phase.active, packet.receiver == 2 else { return nil }
+        let body = packet.payload
+        if packet.flags == 0x40, packet.sender == 7, packet.group == 7, packet.command == 0x46,
+           phase == .approval || phase == .pairing {
+            guard body == [1] else { return leave("相机未同意配网。",at:now) }
+            phase = .authorized
+            deadline = now + 0.2
+            lastWrite = now
+            return NetworkPacket(sender:2,receiver:7,sequence:packet.sequence,flags:0xc0,
+                                 group:7,command:0x46,payload:[1])
+        }
+        guard packet.flags == 0xc0, packet.sequence == pending else { return nil }
+        switch (phase, packet.sender, packet.group, packet.command) {
+        case (.pairing,7,7,0x45):
+            if body.starts(with:[0,1]) { phase = .authorized; deadline = now + 0.2 }
+            else if body.starts(with:[0,2]) { phase = .approval; deadline = now + 35 }
+            else { return leave("相机拒绝配网握手。",at:now) }
+        case (.preparing,8,2,0xe1):
+            guard body.first == 0 else { phase = .finished("无法切换模式，请确认相机空闲。"); return nil }
+            phase = .credentials
+            deadline = now + 180
+        case (.joining,7,7,0x47):
+            guard body == [0,0] else { return leave("相机未能加入网络，请核对名称、密码及频段。",at:now) }
+            phase = .accepted
+            deadline = .infinity
+        case (.leaving,8,2,0xe1):
+            phase = .finished(result + (body.first == 0 ? " 已恢复普通录像模式。" : " 请检查机身模式。"))
+        default: break
+        }
+        return nil
+    }
+}
