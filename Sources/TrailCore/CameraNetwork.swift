@@ -68,8 +68,8 @@ struct NetworkPacket: Equatable {
 // No credentials are kept in the state machine, including while awaiting a reply.
 struct CameraNetwork {
     enum Phase: Equatable {
-        case idle, subscribing, arming, settling, opening, pairing, approval, authorized, preparing, credentials, joining, accepted, leaving
-        case finished(String)
+        case idle, releasing, settlingRadio, reconnecting, discovering, subscribing, arming, settling, opening, pairing, approval, authorized, preparing, credentials, joining, accepted, leaving
+        case confirmIdle, finished(String)
 
         var active: Bool {
             switch self {
@@ -95,6 +95,9 @@ struct CameraNetwork {
     private(set) var attempts = 0
     private(set) var replies = 0
     private var mismatchedReply = false
+    private(set) var notifications = 0
+    private(set) var remoteNotifications = 0
+    private(set) var decoded = 0
     private var pairUntil: TimeInterval = 0
     private var result = ""
     private var macSequence: UInt16?
@@ -137,13 +140,34 @@ struct CameraNetwork {
         return request(0xf0,0,0x2b,[4,0],at:now)
     }
 
-    mutating func prepareTransport(identifier: String, subscribe: Bool, at now: TimeInterval) {
+    mutating func releaseRemote(identifier: String, at now: TimeInterval) {
         guard !phase.active, identifier.utf8.count == 32 else { return }
         self.identifier = identifier
         attempts = 0
         replies = 0
         mismatchedReply = false
         result = ""
+        notifications = 0
+        remoteNotifications = 0
+        decoded = 0
+        phase = .releasing
+        deadline = now + 6
+    }
+
+    mutating func released(at now: TimeInterval) {
+        guard phase == .releasing else { return }
+        phase = .settlingRadio
+        deadline = now + 1
+    }
+
+    mutating func connected(at now: TimeInterval) {
+        guard phase == .reconnecting else { return }
+        phase = .discovering
+        deadline = now + 8
+    }
+
+    mutating func primaryReady(subscribe: Bool, at now: TimeInterval) {
+        guard phase == .discovering else { return }
         phase = subscribe ? .subscribing : .arming
         deadline = now + 5
     }
@@ -160,6 +184,20 @@ struct CameraNetwork {
         deadline = now + 0.2
     }
 
+    mutating func noteNotification(first: UInt8?, frames: Int) {
+        guard phase == .opening || phase == .pairing else { return }
+        notifications += 1
+        if first == 0xaa { remoteNotifications += 1 }
+        decoded += frames
+    }
+
+    // The fresh BLE link has no continuous remote-control telemetry.
+    mutating func confirmIdle(at now: TimeInterval) {
+        guard phase == .confirmIdle, now < deadline else { return }
+        phase = .authorized
+        deadline = now + 0.2
+    }
+
     private mutating func pair(at now: TimeInterval) -> NetworkPacket {
         attempts += 1
         phase = .pairing
@@ -168,13 +206,21 @@ struct CameraNetwork {
         pending = 0x8092
         lastWrite = now
         return NetworkPacket(sender:2, receiver:7, sequence:pending, flags:0x40, group:7, command:0x45,
-                             payload:Self.string(identifier) + Self.string("tyng"))
+                             payload:Self.string(identifier) + Self.string("osmo"))
     }
 
     mutating func tick(at now: TimeInterval) -> NetworkPacket? {
         guard phase.active else { return nil }
         if now >= deadline {
             switch phase {
+            case .releasing: return leave("遥控连接未能释放，请重新连接相机。",at:now)
+            case .settlingRadio:
+                phase = .reconnecting
+                deadline = now + 14
+                return nil
+            case .reconnecting: return leave("配网蓝牙连接超时，请保持相机开机并靠近手机。",at:now)
+            case .discovering: return leave("未能打开配网通知通道。",at:now)
+            case .confirmIdle: return leave("等待确认相机空闲超时，已取消。",at:now)
             case .subscribing: return leave("相机未确认蓝牙通知订阅，请重新连接相机。",at:now)
             case .arming: return leave("相机未确认配网通道初始化，请重新连接相机。",at:now)
             case .settling:
@@ -188,7 +234,11 @@ struct CameraNetwork {
                 if attempts < 3 && now < pairUntil { return pair(at:now) }
                 let why = mismatchedReply ? "握手回复格式或序号不匹配" :
                     (replies == 0 ? "未收到有效配网数据" : "收到蓝牙数据，但没有配对应答")
-                return leave(why + "。尚未发送 Wi-Fi 密码，请重新连接相机。",at:now)
+                let detail: String
+                if notifications == 0 { detail = "配网期间没有收到蓝牙通知" }
+                else if decoded == 0 { detail = "收到蓝牙通知，未解析出配网数据" }
+                else { detail = why }
+                return leave(detail + "。尚未发送 Wi-Fi 密码。",at:now)
             case .authorized:
                 phase = .preparing
                 return request(8,2,0xe1,[0x1a],at:now,wait:10)
@@ -203,7 +253,7 @@ struct CameraNetwork {
             }
         }
         switch phase {
-        case .subscribing, .arming, .settling, .opening, .pairing: return nil
+        case .releasing, .settlingRadio, .reconnecting, .discovering, .subscribing, .arming, .settling, .opening, .pairing: return nil
         default: break
         }
         // Do not share the state-changing command's sequence or deadline with a read.
@@ -255,8 +305,8 @@ struct CameraNetwork {
         if packet.flags == 0x40, packet.sender == 7, packet.group == 7, packet.command == 0x46,
            phase == .approval || phase == .pairing {
             guard body == [1] else { return leave("相机未同意配网。",at:now) }
-            phase = .authorized
-            deadline = now + 0.2
+            phase = .confirmIdle
+            deadline = now + 45
             lastWrite = now
             return NetworkPacket(sender:2,receiver:7,sequence:packet.sequence,flags:0xc0,
                                  group:7,command:0x46,payload:[1])
@@ -272,7 +322,7 @@ struct CameraNetwork {
         guard packet.sequence == pending, packet.flags == 0xc0 || (phase == .pairing && response) else { return nil }
         switch (phase, packet.sender, packet.group, packet.command) {
         case (.pairing,7,7,0x45):
-            if body.starts(with:[0,1]) { phase = .authorized; deadline = now + 0.2 }
+            if body.starts(with:[0,1]) { phase = .confirmIdle; deadline = now + 45 }
             else if body.starts(with:[0,2]) { phase = .approval; deadline = now + 35 }
             else { return leave("相机拒绝配网握手。",at:now) }
         case (.preparing,8,2,0xe1):

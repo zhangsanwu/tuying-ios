@@ -9,8 +9,16 @@ final class NetworkTests: XCTestCase {
                       group:request.group,command:request.command,payload:payload)
     }
 
+    private func transport(_ flow: inout CameraNetwork, subscribe: Bool, at now: TimeInterval) {
+        flow.releaseRemote(identifier:id,at:now-2)
+        flow.released(at:now-1.8)
+        XCTAssertNil(flow.tick(at:now-0.6))
+        flow.connected(at:now-0.5)
+        flow.primaryReady(subscribe:subscribe,at:now)
+    }
+
     private func open(_ flow: inout CameraNetwork) -> NetworkPacket? {
-        flow.prepareTransport(identifier:id,subscribe:false,at:-0.3)
+        transport(&flow,subscribe:false,at:-0.3)
         flow.armed(at:-0.25)
         return flow.tick(at:0)
     }
@@ -20,6 +28,8 @@ final class NetworkTests: XCTestCase {
         _ = open(&flow)
         let pair = try XCTUnwrap(flow.tick(at:0.2))
         XCTAssertNil(flow.receive(reply(pair,[0,1]),at:0.3))
+        XCTAssertEqual(flow.phase,.confirmIdle)
+        flow.confirmIdle(at:0.35)
         let change = try XCTUnwrap(flow.tick(at:0.6))
         XCTAssertEqual(change.receiver,8)
         XCTAssertEqual(change.command,0xe1)
@@ -48,7 +58,7 @@ final class NetworkTests: XCTestCase {
         var flow = CameraNetwork()
         _ = open(&flow)
         let request = try XCTUnwrap(flow.tick(at:0.2))
-        XCTAssertEqual(request.payload,[32] + Array(id.utf8) + [4] + Array("tyng".utf8))
+        XCTAssertEqual(request.payload,[32] + Array(id.utf8) + [4] + Array("osmo".utf8))
         _ = flow.receive(reply(request,[0,2]),at:0.4)
         XCTAssertEqual(flow.phase,.approval)
         XCTAssertNil(flow.join(name:"Demo",password:"test-only",at:1))
@@ -56,6 +66,8 @@ final class NetworkTests: XCTestCase {
         let consent = NetworkPacket(sender:7,receiver:2,sequence:0x1234,flags:0x40,group:7,command:0x46,payload:[1])
         let ack = try XCTUnwrap(flow.receive(consent,at:4))
         XCTAssertEqual(ack.encode(),Data([0x55,0x0e,4,0x66,2,7,0x34,0x12,0xc0,7,0x46,1,0xa4,0x5c]))
+        XCTAssertEqual(flow.phase,.confirmIdle)
+        flow.confirmIdle(at:4)
         XCTAssertNil(flow.tick(at:4.1))
         XCTAssertEqual(flow.tick(at:4.3)?.payload,[0x1a])
         XCTAssertNil(flow.join(name:"Demo",password:"test-only",at:5))
@@ -113,7 +125,7 @@ final class NetworkTests: XCTestCase {
         XCTAssertNil(flow.tick(at:20))
         XCTAssertNil(flow.receive(reply(packet,[0,0]),at:21))
         XCTAssertEqual(flow.phase,.finished("lost"))
-        flow.prepareTransport(identifier:id,subscribe:false,at:22)
+        transport(&flow,subscribe:false,at:22)
         flow.armed(at:22)
         XCTAssertEqual(flow.tick(at:22.3)?.command,0x2b)
         XCTAssertNil(flow.join(name:"Demo",password:"test-only",at:23))
@@ -132,7 +144,7 @@ final class NetworkTests: XCTestCase {
 
     func testSetupWaitsForCallbacksAndCancellationStopsWrites() {
         var flow = CameraNetwork()
-        flow.prepareTransport(identifier:id,subscribe:true,at:0)
+        transport(&flow,subscribe:true,at:0)
         flow.armed(at:0.1)
         XCTAssertEqual(flow.phase,.subscribing)
         XCTAssertNil(flow.tick(at:1))
@@ -148,7 +160,7 @@ final class NetworkTests: XCTestCase {
         XCTAssertNil(flow.tick(at:4))
         XCTAssertEqual(flow.phase,.finished("cancel"))
         for subscribe in [false,true] {
-            flow.prepareTransport(identifier:id,subscribe:subscribe,at:5)
+            transport(&flow,subscribe:subscribe,at:5)
             XCTAssertNil(flow.tick(at:11))
             XCTAssertFalse(flow.phase.active)
             XCTAssertEqual(flow.attempts,0)
@@ -166,7 +178,7 @@ final class NetworkTests: XCTestCase {
         XCTAssertNil(flow.tick(at:8))
         XCTAssertEqual(flow.attempts,3)
         guard case .finished(let reason) = flow.phase else { return XCTFail() }
-        XCTAssertTrue(reason.contains("未收到有效配网数据"))
+        XCTAssertTrue(reason.contains("没有收到蓝牙通知"))
         XCTAssertNil(flow.receive(reply(first,[0,1]),at:9))
         XCTAssertNil(flow.tick(at:10))
     }
@@ -186,6 +198,54 @@ final class NetworkTests: XCTestCase {
         XCTAssertEqual(flow.tick(at:6)?.command,0x2b)
         XCTAssertEqual(flow.attempts,2)
         XCTAssertNil(flow.join(name:"Demo",password:"test-only",at:7))
+    }
+
+    func testFreshConnectionMustReleaseAndWaitBeforeOpening() {
+        var flow = CameraNetwork()
+        flow.releaseRemote(identifier:id,at:0)
+        flow.connected(at:0.1)
+        flow.primaryReady(subscribe:false,at:0.2)
+        XCTAssertEqual(flow.phase,.releasing)
+        flow.released(at:1)
+        XCTAssertNil(flow.tick(at:1.9))
+        XCTAssertEqual(flow.phase,.settlingRadio)
+        XCTAssertNil(flow.tick(at:2))
+        XCTAssertEqual(flow.phase,.reconnecting)
+        flow.connected(at:2.5)
+        XCTAssertEqual(flow.phase,.discovering)
+        XCTAssertNil(flow.leave("cancel",at:3))
+        flow.primaryReady(subscribe:true,at:4)
+        flow.subscribed(at:5)
+        XCTAssertNil(flow.tick(at:6))
+        XCTAssertEqual(flow.phase,.finished("cancel"))
+    }
+
+    func testConfirmationIsRequiredAfterCameraAccepts() throws {
+        var flow = CameraNetwork()
+        _ = open(&flow)
+        let request = try XCTUnwrap(flow.tick(at:0.2))
+        _ = flow.receive(reply(request,[0,1]),at:0.4)
+        XCTAssertEqual(flow.tick(at:3)?.command,0x2b)
+        XCTAssertNil(flow.join(name:"Demo",password:"test-only",at:4))
+        flow.confirmIdle(at:47)
+        XCTAssertNil(flow.tick(at:48))
+        XCTAssertFalse(flow.phase.active)
+    }
+
+    func testNotificationCountersDoNotCountRemoteAsPairing() throws {
+        var flow = CameraNetwork()
+        _ = open(&flow)
+        _ = flow.tick(at:0.2)
+        flow.noteNotification(first:0xaa,frames:0)
+        flow.noteNotification(first:0x55,frames:1)
+        XCTAssertEqual(flow.notifications,2)
+        XCTAssertEqual(flow.remoteNotifications,1)
+        XCTAssertEqual(flow.decoded,1)
+        XCTAssertEqual(flow.replies,0)
+        XCTAssertNil(flow.tick(at:10))
+        _ = open(&flow)
+        XCTAssertEqual(flow.notifications,0)
+        XCTAssertEqual(flow.decoded,0)
     }
 
     func testNetworkInputUsesUTF8ByteLengths() {

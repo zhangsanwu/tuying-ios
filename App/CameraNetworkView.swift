@@ -15,6 +15,14 @@ struct CameraNetworkView: View {
     private enum Field { case name, password }
 
     private var phase: CameraNetwork.Phase { camera.networkPhase }
+    private var bluetoothLabel: String {
+        switch phase {
+        case .releasing, .settlingRadio, .reconnecting: return "正在切换蓝牙连接"
+        case .idle, .finished: return camera.ready ? "蓝牙已连接" : camera.connecting ? "正在恢复遥控" : "蓝牙已断开"
+        default: return "配网蓝牙已连接"
+        }
+    }
+
     private var step: Int {
         switch phase {
         case .accepted: return 3
@@ -35,7 +43,7 @@ struct CameraNetworkView: View {
                     CameraBadge().frame(width:56,height:36)
                     VStack(alignment:.leading,spacing:4) {
                         Text(camera.title).font(.headline)
-                        Label(camera.ready ? "蓝牙已连接" : "蓝牙未连接",systemImage:"antenna.radiowaves.left.and.right")
+                        Label(bluetoothLabel,systemImage:"antenna.radiowaves.left.and.right")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -90,7 +98,7 @@ struct CameraNetworkView: View {
                 }
             }
             Text("让相机加入家里的无线网络").font(.title3.bold())
-            Text("请保持相机空闲，按机身提示确认。相机会暂时进入「直播准备」，不会开始直播。配网期间此机位暂停遥控和 GPS 推送。")
+            Text("准备连接时会暂时断开此机位的遥控，再自动重连进行配网。期间暂停遥控与 GPS 推送，结束后尝试恢复遥控。请保持相机空闲。")
             Text("仅在可信环境使用。相机联网后，局域网内其他设备可能访问相机素材。").font(.footnote).foregroundStyle(.orange)
             TimelineView(.periodic(from:.now,by:1)) { _ in
                 let reason = camera.networkBlocker
@@ -139,7 +147,13 @@ struct CameraNetworkView: View {
             Text("保持本页打开，当前没有直播或传输素材。").font(.footnote).foregroundStyle(.secondary)
         case .approval:
             Label("请在机身确认配对",systemImage:"camera").font(.headline)
-            Text("请核对所选机位，确认机身上显示的 TYNG 配对请求。")
+            Text("请核对所选机位，只确认这次操作在机身上显示的 OSMO 配对请求。")
+        case .releasing, .settlingRadio: ProgressView("正在释放遥控连接，保留机位绑定…")
+        case .reconnecting, .discovering: ProgressView("正在重连此机位进行配网…")
+        case .confirmIdle:
+            Text("配网握手成功").font(.title3.bold())
+            Text("请看相机屏幕，确认普通录像模式下已停录、未预录。继续后将进入直播准备模式，不会开始直播。")
+            Button("确认已停录，继续配网") { camera.confirmCameraIdle() }.buttonStyle(ActionStyle())
         case .subscribing: ProgressView("正在订阅蓝牙配网通知…")
         case .arming, .settling: ProgressView("正在初始化配网通道…")
         case .opening, .pairing, .authorized: ProgressView("正在与相机建立配网连接…")
