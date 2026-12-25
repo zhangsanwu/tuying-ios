@@ -58,8 +58,46 @@ struct CameraGPS {
         payload = body
     }
 
-    func packet(at now: Date, sequence: UInt16) -> Data? {
+    func packet(at now: Date, sequence: UInt16, requestReply: Bool = false) -> Data? {
         guard let measurement, (0..<Self.lifetime).contains(now.timeIntervalSince(measurement.date)) else { return nil }
-        return OsmoFrame(group: 0, command: 0x17, type: 0, sequence: sequence, body: payload).encode()
+        return OsmoFrame(group: 0, command: 0x17, type: requestReply ? 1 : 0, sequence: sequence, body: payload).encode()
+    }
+}
+
+/// A camera protocol reply acknowledges a packet, never the contents of an MP4.
+struct GPSReceipts {
+    private var recent: [UInt16: Date] = [:]
+    private var requested: Date?
+    private var accepted: Date?
+    private(set) var count = 0
+
+    func shouldRequest(at now: Date) -> Bool {
+        guard let requested else { return true }
+        return !(0..<2.0).contains(now.timeIntervalSince(requested))
+    }
+
+    mutating func sent(_ sequence: UInt16, at now: Date, requestedReply: Bool) {
+        recent = recent.filter { (0..<3.0).contains(now.timeIntervalSince($0.value)) }
+        recent[sequence] = now
+        if requestedReply { requested = now }
+    }
+
+    mutating func receive(_ frame: OsmoFrame, at now: Date) -> UInt8? {
+        guard frame.group == 0, frame.command == 0x17, frame.reply, frame.body.count == 1,
+              let sent = recent.removeValue(forKey: frame.sequence),
+              (0..<3.0).contains(now.timeIntervalSince(sent)) else { return nil }
+        let code = frame.body[0]
+        if code == 0 {
+            accepted = now
+            count += 1
+        } else {
+            accepted = nil
+        }
+        return code
+    }
+
+    func confirmed(at now: Date) -> Bool {
+        guard let accepted else { return false }
+        return (0..<5.0).contains(now.timeIntervalSince(accepted))
     }
 }

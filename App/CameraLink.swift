@@ -97,16 +97,19 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published private(set) var gpsSharing = false
     @Published private(set) var gpsStatus = ""
     @Published private(set) var gpsCount = 0
+    @Published private(set) var gpsReplies = 0
+    @Published private(set) var gpsConfirmed = false
+    @Published private(set) var gpsError: UInt8?
+    private var receipts = GPSReceipts()
     private var stream = CameraGPS()
     private var sending: Task<Void,Never>?
     private var submitted = 0
     private var pendingWrites = 0
-    private var rejected = false
     private var lastDisplay = Date.distantPast
 
     func shareGPS(_ enabled: Bool) {
         gpsSharing = enabled
-        rejected = false
+        gpsError = nil
         refreshGPS()
     }
 
@@ -114,6 +117,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         sending?.cancel()
         sending = nil
         stream.stop()
+        receipts = GPSReceipts()
+        gpsConfirmed = false
         gpsCount = submitted
         if gpsSharing { gpsStatus = "定位已暂停" }
     }
@@ -127,7 +132,10 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             gpsStatus = "定位未开启或已暂停"
             return
         }
-        if rejected { gpsStatus = "相机拒绝 GPS 数据，关闭后可重试"; return }
+        if let code = gpsError { gpsStatus = "相机拒绝 GPS · 返回码 \(code)"; return }
+        submitted = 0
+        gpsCount = 0
+        gpsReplies = 0
         stream.start(at: Date())
         gpsStatus = "等待有效定位"
         sending = Task { [weak self] in
@@ -150,14 +158,18 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
               owner.standby != nil || owner.active else { return }
         let now = Date()
         var status = ""
+        var confirmed = false
         defer {
             if gpsStatus != status || now.timeIntervalSince(lastDisplay) >= 1 {
                 lastDisplay = now
                 gpsStatus = status
                 gpsCount = submitted
+                gpsConfirmed = confirmed
+                gpsReplies = receipts.count
             }
         }
-        guard let packet = stream.packet(at: now, sequence: seq &+ 1) else {
+        let ask = receipts.shouldRequest(at: now)
+        guard let packet = stream.packet(at: now, sequence: seq &+ 1, requestReply: ask) else {
             status = "等待新定位 · 精度需在 30 米内"
             return
         }
@@ -173,14 +185,19 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         seq &+= 1
         if mode == .withResponse { pendingWrites += 1 }
         peer.writeValue(packet, for: writer, type: mode)
+        receipts.sent(seq, at: now, requestedReply: ask)
         submitted += 1
-        status = "正在推送 GPS"
+        confirmed = receipts.confirmed(at: now)
+        status = confirmed ? "GPS 已获相机应答" : "GPS 已提交 · 未确认"
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === peer, characteristic === writer else { return }
         pendingWrites = max(0, pendingWrites - 1)
-        if error != nil && gpsSharing && ready { gpsStatus = "蓝牙写入失败，正在重试" }
+        if error != nil && gpsSharing && ready && gpsError == nil {
+            gpsConfirmed = false
+            gpsStatus = "蓝牙写入失败，正在重试"
+        }
     }
 
     private let service = CBUUID(string: "FFF0")
@@ -364,8 +381,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 continue
             }
             if verified, frame.group == 0, frame.command == 0x17, frame.reply {
-                if gpsSharing, let code = frame.body.first, code != 0 {
-                    rejected = true
+                if gpsSharing, let code = receipts.receive(frame, at: Date()), code != 0 {
+                    gpsError = code
                     refreshGPS()
                 }
                 continue
@@ -385,7 +402,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 if lost { owner?.cameraEvent(CameraEvent(kind:.restored,date:Date())) }
                 lost = false
                 status = "Action 5 Pro 已连接"
-                rejected = false
+                gpsError = nil
                 refreshGPS()
             }
             let event = detector.update(frame.body,now:now)
@@ -589,7 +606,13 @@ struct CameraPanel: View {
         if recorder.linked {
             Toggle("本次推送 GPS",isOn:Binding(get:{ camera.gpsSharing },set:{ camera.shareGPS($0) }))
             if camera.gpsSharing {
-                Text("\(camera.gpsStatus) · 已提交 \(camera.gpsCount) 次").font(.footnote)
+                Label(camera.gpsStatus, systemImage: camera.gpsError != nil ? "exclamationmark.triangle.fill" :
+                      camera.gpsConfirmed ? "checkmark.circle.fill" : "clock.fill")
+                    .foregroundStyle(camera.gpsError != nil ? Color.red : camera.gpsConfirmed ? Color.green : Color.orange)
+                Text("本轮蓝牙提交 \(camera.gpsCount) 次 · 相机成功应答 \(camera.gpsReplies) 次").font(.footnote)
+                Text(camera.gpsError != nil ? "已停止推送。可关闭再开启本次推送重试，手机仍独立记录。" :
+                     "相机可不回包。应答只确认收到数据，是否写入请在途影素材详情检查原片。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
         Text("推送后原片可能包含位置。停录后行程仍在记录时继续推送，暂停行程即停止。锁屏前待命会持续定位，增加耗电。")

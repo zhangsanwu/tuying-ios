@@ -153,6 +153,35 @@ final class TrailTests: XCTestCase {
         XCTAssertEqual(frame.command, 0x17)
         XCTAssertEqual(frame.body.count, 48)
         XCTAssertEqual(frame.type, 0)
+        let probe = try XCTUnwrap(feed.packet(at:t,sequence:4,requestReply:true))
+        let request = try XCTUnwrap(decoder.feed(probe).first)
+        XCTAssertEqual(request.type, 1)
+        XCTAssertEqual(request.body, frame.body)
+    }
+
+    func testGPSReceiptsRequireFreshMatchingCameraReplies() {
+        var receipts = GPSReceipts()
+        func reply(_ sequence: UInt16, _ code: UInt8 = 0) -> OsmoFrame {
+            OsmoFrame(group:0,command:0x17,type:32,sequence:sequence,body:[code])
+        }
+        XCTAssertTrue(receipts.shouldRequest(at:t))
+        receipts.sent(10, at:t, requestedReply:true)
+        XCTAssertFalse(receipts.shouldRequest(at:t.addingTimeInterval(1)))
+        XCTAssertTrue(receipts.shouldRequest(at:t.addingTimeInterval(2)))
+        XCTAssertNil(receipts.receive(reply(9), at:t))
+        XCTAssertFalse(receipts.confirmed(at:t))
+        XCTAssertEqual(receipts.receive(reply(10),at:t),0)
+        XCTAssertNil(receipts.receive(reply(10,1),at:t))
+        XCTAssertTrue(receipts.confirmed(at:t))
+        XCTAssertFalse(receipts.confirmed(at:t.addingTimeInterval(5)))
+        receipts.sent(11,at:t,requestedReply:false)
+        XCTAssertNil(receipts.receive(reply(11),at:t.addingTimeInterval(4)))
+        receipts.sent(12,at:t,requestedReply:false)
+        XCTAssertEqual(receipts.receive(reply(12,4),at:t),4)
+        XCTAssertEqual(receipts.count,1)
+        XCTAssertFalse(receipts.confirmed(at:t))
+        receipts = GPSReceipts()
+        XCTAssertNil(receipts.receive(reply(12),at:t))
     }
 
     func testGPSFreshnessPauseAndReconnection() throws {
