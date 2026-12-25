@@ -15,15 +15,16 @@ struct CameraHeader: View {
                     HStack(spacing:10) {
                         if camera.ready {
                             CameraBadge().frame(width:54,height:34)
-                            Text("Action 5 Pro").font(.headline)
+                            Text("A · Action 5 Pro").font(.headline)
                         } else {
                             BluetoothMark().stroke(.white.opacity(0.85),style:StrokeStyle(lineWidth:1.7,lineCap:.round,lineJoin:.round))
                                 .frame(width:14,height:22).frame(width:38,height:38)
                                 .background(.white.opacity(0.08),in:Circle())
-                            Text(camera.bound == nil ? "连接大疆相机" : "Action 5 Pro").font(.subheadline.bold())
+                            Text(camera.bound == nil ? "连接大疆相机" : "A · Action 5 Pro").font(.subheadline.bold())
                             Image(systemName:"chevron.right").font(.caption)
                         }
                         Spacer(minLength:0)
+                        Image(systemName:"square.stack.3d.up").foregroundStyle(Color.lime)
                         if camera.ready, let power = camera.reading?.battery {
                             Image(systemName:power <= 20 ? "battery.25" : "battery.75")
                                 .foregroundStyle(power <= 20 ? Color.orange : .lime)
@@ -80,6 +81,10 @@ struct CaptureButtons: View {
     private var hint: String {
         if r.denied { return "点左侧前往设置，允许精确定位" }
         if r.requesting { return "等待定位授权" }
+        if r.boundCameras.count > 1 {
+            let count = r.cameras.filter { $0.fresh && $0.recording }.count
+            return "\(count) 台录像中 · 快门控制 A · 点相机栏管理全部"
+        }
         if !camera.ready { return r.active ? "手机继续记录行程" : camera.bound == nil ? "先打开相机电源，也可仅记录行程" : "请手动开机后重新连接" }
         if let warning = camera.reading?.warning { return warning }
         if r.standby != nil && camera.gpsSharing { return "待命 · " + camera.gpsStatus }
@@ -131,7 +136,7 @@ struct CaptureButtons: View {
                     } else if r.standby != nil { r.cameraUnavailable() }
                     else if r.active { r.pause() }
                     else { r.request() }
-                }.disabled(r.requesting || r.busy || (filming && r.active))
+                }.disabled(r.requesting || r.busy || (r.filming && r.active))
                 shutter
                 let count = r.trip?.markers.count ?? 0
                 side(count == 0 ? "标记" : "标记 \(count)","flag",.yellow) { r.mark() }

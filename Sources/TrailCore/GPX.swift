@@ -67,7 +67,10 @@ enum GPX {
             if !events.isEmpty {
                 data.append(contentsOf: "<extensions>".utf8)
                 for e in events {
-                    let tag = "<ty:camera kind=\"\(e.kind.rawValue)\" time=\"\(formatter.string(from: e.date))\" elapsed=\"\(e.elapsed)\" mode=\"\(e.mode)\"/>"
+                    // Legacy editors consume only the primary camera for clock calibration.
+                    let element = e.channel == .a ? "camera" : "auxCamera"
+                    let slot = e.channel == .a ? "" : " slot=\"\(e.channel.rawValue)\""
+                    let tag = "<ty:\(element) kind=\"\(e.kind.rawValue)\" time=\"\(formatter.string(from: e.date))\" elapsed=\"\(e.elapsed)\" mode=\"\(e.mode)\"\(slot)/>"
                     data.append(contentsOf: tag.utf8)
                 }
                 data.append(contentsOf: "</extensions>".utf8)

@@ -52,6 +52,48 @@ private func voiceCamera(_ action: CameraCommand) async -> String {
     }
 }
 
+@MainActor
+private func voiceGroup(_ start: Bool) async -> String {
+    let r = Recorder.shared
+    r.tab = 0
+    for _ in 0..<25 {
+        if UIApplication.shared.applicationState == .active { break }
+        do { try await Task.sleep(for:.milliseconds(100)) } catch { return "已取消" }
+    }
+    guard UIApplication.shared.applicationState == .active else { return "请先解锁手机" }
+    let links = r.boundCameras
+    guard !links.isEmpty else { return "请先在多机位面板绑定相机" }
+    // A stop must reach online cameras immediately, even if another camera is offline.
+    if start {
+        for link in links { link.reconnectBound(r,explicit:true) }
+        for _ in 0..<60 {
+            if !links.contains(where:{ !$0.fresh && $0.connecting }) { break }
+            do { try await Task.sleep(for:.milliseconds(100)) } catch { return "已取消" }
+        }
+    }
+    guard !Task.isCancelled else { return "已取消" }
+    if let issue = await r.group(start) { return issue }
+    return start ? "\(links.count) 台相机已确认录像，行程记录中" : "\(links.count) 台相机已确认停录"
+}
+
+struct StartAllFilmingIntent: AppIntent {
+    static var title: LocalizedStringResource = "全部开始录像"
+    static var openAppWhenRun: Bool { true }
+    @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
+        let reply = await voiceGroup(true)
+        return .result(dialog:"\(reply)")
+    }
+}
+
+struct StopAllFilmingIntent: AppIntent {
+    static var title: LocalizedStringResource = "全部停止录像"
+    static var openAppWhenRun: Bool { true }
+    @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
+        let reply = await voiceGroup(false)
+        return .result(dialog:"\(reply)")
+    }
+}
+
 struct StartFilmingIntent: AppIntent {
     static var title: LocalizedStringResource = "开始录像"
     static var openAppWhenRun: Bool { true }
@@ -91,7 +133,15 @@ struct HighlightIntent: AppIntent {
 struct ReportCameraIntent: AppIntent {
     static var title: LocalizedStringResource = "查询相机状态"
     @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
-        let camera = Recorder.shared.camera
+        let links = Recorder.shared.boundCameras
+        if links.count > 1 {
+            let reply = links.map { link in
+                let status = link.fresh ? (link.recording ? "录像中" : "已连接") : "状态未知"
+                return link.slot.rawValue + " 机位" + status
+            }.joined(separator:"，")
+            return .result(dialog:"\(reply)")
+        }
+        let camera = links.first ?? Recorder.shared.camera
         guard camera.fresh, let readout = camera.reading else { return .result(dialog:"未收到相机状态，请打开途影轨迹连接相机") }
         var reply = camera.recording ? "正在录像" : (readout.idle ? "未录像" : "正在确认相机状态")
         if let mode = readout.mode { reply += "，\(mode.name)" }
@@ -114,6 +164,10 @@ struct FinishJourneyIntent: AppIntent {
 
 struct TrailShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent:StartAllFilmingIntent(),phrases:["用\(.applicationName)全部开始录像"],
+                    shortTitle:"全部开录",systemImage:"video.badge.plus")
+        AppShortcut(intent:StopAllFilmingIntent(),phrases:["用\(.applicationName)全部停止录像"],
+                    shortTitle:"全部停录",systemImage:"stop.circle")
         AppShortcut(intent:StartFilmingIntent(), phrases:[
             "用\(.applicationName)开始录像", "用\(.applicationName)继续录像"
         ],shortTitle:"开始录像",systemImageName:"video.fill")

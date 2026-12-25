@@ -55,7 +55,8 @@ final class LiveCoordinator: ObservableObject {
         var state = trip.liveSnapshot(at: now, latest: recorder.latest,
                                       places: showRoute ? recorder.namedTrips[trip.id] : nil)
         state.camera = recorder.cameraStatus
-        let camera = recorder.camera
+        let camera = recorder.liveCamera
+        state.slot = camera.slot.rawValue
         let hasStatus = camera.fresh && recorder.cameraStatus != "蓝牙断连"
         state.lostLink = !hasStatus && (recorder.linked || camera.connecting)
         state.cameraIssue = cameraIssue

@@ -12,35 +12,55 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published private(set) var pairing: UInt16?
     @Published private(set) var needsSettings = false
     @Published private(set) var powerOff = false
-    @Published var bound = UserDefaults.standard.string(forKey: "osmo.bound")
+    let slot: CameraSlot
+    @Published private(set) var bound: String?
+    @Published var nickname: String {
+        didSet { UserDefaults.standard.set(nickname, forKey:slot.key("name")) }
+    }
+    var title: String {
+        let name = nickname.trimmingCharacters(in:.whitespacesAndNewlines)
+        return slot.rawValue + " · " + (name.isEmpty ? "Action 5 Pro" : String(name.prefix(12)))
+    }
+    var reservedID: UUID? { peer?.identifier ?? bound.flatMap { UUID(uuidString:$0) } }
+
+    init(slot: CameraSlot) {
+        self.slot = slot
+        let defaults = UserDefaults.standard
+        bound = defaults.string(forKey:slot.key("bound"))
+        nickname = defaults.string(forKey:slot.key("name")) ?? ""
+        autoConnect = defaults.object(forKey:slot.key("auto")) as? Bool ?? true
+        pushOnRecord = defaults.object(forKey:slot.key("push")) as? Bool ?? true
+        consent = defaults.string(forKey:slot.key("preflight"))
+        super.init()
+    }
     private weak var owner: Recorder?
     @Published private(set) var reading: CameraReadout?
     @Published private(set) var pending: CameraCommand?
     @Published private(set) var connecting = false
-    @Published var autoConnect = UserDefaults.standard.object(forKey:"osmo.auto") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(autoConnect,forKey:"osmo.auto") }
+    @Published var autoConnect: Bool {
+        didSet { UserDefaults.standard.set(autoConnect,forKey:slot.key("auto")) }
     }
-    @Published var pushOnRecord = UserDefaults.standard.object(forKey:"osmo.push") as? Bool ?? true {
+    @Published var pushOnRecord: Bool {
         didSet {
-            UserDefaults.standard.set(pushOnRecord,forKey:"osmo.push")
+            UserDefaults.standard.set(pushOnRecord,forKey:slot.key("push"))
             if !pushOnRecord && consent != nil && consent == bound { setPreflight(false) }
             if owner?.linked == true && (owner?.trip != nil || !pushOnRecord) { toggleSessionGPS(pushOnRecord) }
         }
     }
-    @Published private var consent = UserDefaults.standard.string(forKey:"osmo.preflight")
+    @Published private var consent: String?
     var preflight: Bool { CameraGPS.preflight(enabled:pushOnRecord, bound:bound, consent:consent) }
     private(set) var sessionOptOut = false
 
     func setPreflight(_ enabled: Bool) {
         consent = enabled && pushOnRecord ? bound : nil
-        UserDefaults.standard.set(consent, forKey:"osmo.preflight")
+        UserDefaults.standard.set(consent, forKey:slot.key("preflight"))
         if preflight {
             sessionOptOut = false
             if owner?.standby != nil || (owner?.linked == true && owner?.active == true) { shareGPS(true) }
-            else { owner?.prepareCameraGPS() }
+            else { owner?.prepareCameraGPS(self) }
         } else if owner?.standby != nil {
-            owner?.cameraUnavailable()
-        } else if owner?.active == true && owner?.trip?.cameraEvents.isEmpty == true && gpsSharing {
+            owner?.cameraUnavailable(self)
+        } else if owner?.active == true && owner?.session.started.contains(slot) == false && gpsSharing {
             shareGPS(false)
         }
     }
@@ -281,7 +301,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     private func add(_ device: CBPeripheral, name: String) {
-        guard nearby[device.identifier] == nil else { return }
+        guard nearby[device.identifier] == nil, owner?.reserved(device.identifier, except:self) == false,
+              bound == nil || bound == device.identifier.uuidString else { return }
         nearby[device.identifier] = device
         devices.append(Device(id:device.identifier,name:name))
     }
@@ -314,6 +335,10 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
 
     private func connect(_ device: CBPeripheral) {
         guard manager?.state == .poweredOn else { return }
+        guard owner?.reserved(device.identifier, except:self) == false else {
+            close("这台相机已绑定其他机位")
+            return
+        }
         reconnect?.cancel()
         status = lost ? "蓝牙断连，正在重连…" : "正在连接相机…"
         connecting = true
@@ -421,15 +446,15 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             if !ready {
                 connecting = false
                 bound = peripheral.identifier.uuidString
-                UserDefaults.standard.set(bound, forKey:"osmo.bound")
+                UserDefaults.standard.set(bound, forKey:slot.key("bound"))
                 ready = true
                 let firstConnection = !lost
-                if lost { owner?.cameraEvent(CameraEvent(kind:.restored,date:Date())) }
+                if lost { owner?.cameraEvent(CameraEvent(kind:.restored,date:Date(),slot:slot)) }
                 lost = false
                 status = "Action 5 Pro 已连接"
                 gpsError = nil
                 refreshGPS()
-                if firstConnection && value.idle { owner?.prepareCameraGPS() }
+                if firstConnection && value.idle { owner?.prepareCameraGPS(self) }
             }
             let event = detector.update(frame.body,now:now)
             if detector.recording && value.shooting && value.mode != .photo {
@@ -437,12 +462,13 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 next.observe(seconds:value.elapsed,at:now)
                 if next != movie { movie = next }
             }
-            if let event {
+            if let event = event?.tagged(slot) {
                 if event.kind == .stop { movie.stop(seconds:event.elapsed) }
                 recording = detector.recording
                 status = recording ? "录像中" : "已停录"
-                if event.kind == .start && sawIdle { owner?.physicalStart(event) }
-                else { owner?.cameraEvent(event) }
+                if event.kind == .start {
+                    if sawIdle { owner?.physicalStart(event) }
+                } else { owner?.cameraEvent(event) }
                 if event.kind == .start { sawIdle = false }
             }
         }
@@ -465,7 +491,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         movie.lost()
         let hadConnection = ready
         ready = false
-        if hadConnection { owner?.cameraEvent(CameraEvent(kind:.lost,date:Date())) }
+        if hadConnection { owner?.cameraEvent(CameraEvent(kind:.lost,date:Date(),slot:slot)) }
         verified = false
         writer = nil
         decoder = OsmoDecoder()
@@ -484,6 +510,9 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func close(_ text: String = "已断开") {
+        if ready && owner?.linked == true && owner?.blocked == false {
+            owner?.cameraEvent(CameraEvent(kind:.lost,date:Date(),slot:slot))
+        }
         watchdog?.cancel()
         reconnect?.cancel()
         manager?.stopScan()
@@ -513,20 +542,22 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         sessionOptOut = false
         shareGPS(false)
         status = text
-        owner?.cameraUnavailable()
+        owner?.cameraUnavailable(self)
     }
 
     func forget() {
         setPreflight(false)
         bound = nil
-        UserDefaults.standard.removeObject(forKey:"osmo.bound")
+        nickname = ""
+        sessionOptOut = false
+        UserDefaults.standard.removeObject(forKey:slot.key("bound"))
         close("已取消本机绑定")
     }
 }
 
 
 
-struct CameraPanel: View {
+struct DevicePanel: View {
     @ObservedObject var camera: CameraLink
     @EnvironmentObject private var recorder: Recorder
     @Environment(\.dismiss) private var dismiss
@@ -535,7 +566,7 @@ struct CameraPanel: View {
     @State private var disconnect = false
 
     private var heading: String {
-        if camera.ready { return "相机联动" }
+        if camera.ready { return camera.title }
         if camera.needsSettings { return "需要蓝牙权限" }
         if camera.powerOff { return "蓝牙未开启" }
         if camera.pairing != nil { return "首次连接" }
@@ -570,7 +601,7 @@ struct CameraPanel: View {
                 if !camera.ready {
                     Button(recorder.linked ? "返回行程" : "取消") { dismiss() }.frame(minHeight:44)
                 }
-                if camera.bound != nil && !recorder.linked && !camera.connecting {
+                if camera.bound != nil && !recorder.linked && !camera.connecting && !recorder.busy && !camera.ready {
                     Button("解除本机绑定",role:.destructive) { forget = true }.frame(minHeight:44)
                 }
             }.padding(22)
@@ -580,7 +611,7 @@ struct CameraPanel: View {
         .presentationDetents([.height(camera.ready ? 650 : camera.pairing != nil ? 505 : 460),.large])
         .presentationCornerRadius(30)
         .onAppear { if !camera.ready && !camera.connecting && !camera.scanning { camera.scan(recorder) } }
-        .onDisappear { if !recorder.linked && !camera.ready && (camera.scanning || camera.connecting) { camera.close() } }
+        .onDisappear { if !camera.ready && (camera.scanning || camera.pairing != nil) { camera.close() } }
         .confirmationDialog("下次连接时需重新核对确认码",isPresented:$forget,titleVisibility:.visible) {
             Button("解除绑定",role:.destructive) { camera.forget() }
         }
@@ -626,6 +657,8 @@ struct CameraPanel: View {
 
     @ViewBuilder private var connected: some View {
         HStack { CameraBadge().frame(width:60,height:38); Text("Action 5 Pro").font(.title3.bold()) }
+        TextField("机位名称，如前挡、车尾",text:Binding(get:{camera.nickname},set:{camera.nickname=String($0.prefix(12))}))
+            .textFieldStyle(.roundedBorder)
         Label("已连接",systemImage:"checkmark").font(.title3.bold()).foregroundStyle(Color.lime)
         LabeledContent("相机状态",value:camera.recording ? "录像中" : camera.status)
         if let power = camera.reading?.battery { LabeledContent("电量",value:"\(power)%") }
@@ -654,8 +687,129 @@ struct CameraPanel: View {
         if recorder.standby != nil {
             Button("退出待命") { recorder.cameraUnavailable(); dismiss() }.buttonStyle(ActionStyle(bright:false))
         } else if recorder.trip == nil && !camera.recording {
-            Button("锁屏前进入待命") { recorder.arm(); dismiss() }.buttonStyle(ActionStyle(bright:false))
+            Button("锁屏前进入待命") { recorder.arm(camera); dismiss() }.buttonStyle(ActionStyle(bright:false))
         }
         Button("断开连接",role:.destructive) { disconnect = true }.disabled(recorder.busy)
+    }
+}
+
+
+/// The group panel keeps existing single-camera settings in a per-slot sheet.
+struct CameraPanel: View {
+    @ObservedObject var camera: CameraLink
+    @EnvironmentObject private var recorder: Recorder
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: CameraSlot?
+    @State private var result: String?
+    @State private var warning = false
+
+    private func perform(_ start: Bool, link: CameraLink? = nil) {
+        Task {
+            result = nil
+            let error: String?
+            if let link {
+                error = await recorder.runCamera(start ? .start : .stop, on:link)
+            } else {
+                error = await recorder.group(start)
+            }
+            warning = error != nil
+            let scope = link.map { $0.slot.rawValue + " 机位" } ?? "全部已绑定机位"
+            result = error ?? scope + (start ? "已确认录像" : "已确认停录，行程状态不变")
+        }
+    }
+
+    var body: some View {
+        VStack(spacing:14) {
+            HStack {
+                Text("多机位").font(.title2.bold())
+                Spacer()
+                Button("完成") { dismiss() }.foregroundStyle(Color.lime)
+            }
+            TimelineView(.periodic(from:.now,by:1)) { tick in
+                let devices = recorder.boundCameras
+                let connected = devices.filter { $0.fresh }.count
+                ScrollView {
+                    VStack(spacing:12) {
+                        HStack {
+                            Text("已连接 \(connected) / \(devices.count)")
+                            Spacer()
+                            Text("记录页快门控制 A")
+                        }.font(.footnote).foregroundStyle(.secondary)
+                        ForEach(recorder.cameras, id:\.slot) { link in
+                            CameraRow(link:link, now:tick.date, open:{ selected = link.slot },
+                                      shutter:{ perform($0, link:link) })
+                        }
+                        Text("仅支持 Action 5 Pro。各机位分别确认录像，共用一条手机轨迹。断连的相机可能仍在录像，请检查机身。")
+                            .font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
+                    }
+                }
+            }
+            if recorder.busy {
+                ProgressView("等待相机确认…")
+            } else if let result {
+                Text(result).font(.footnote).foregroundStyle(warning ? Color.orange : Color.lime)
+                    .accessibilityLabel(result)
+            }
+            HStack(spacing:12) {
+                Button { perform(true) } label: {
+                    Label("全部开录",systemImage:"video.fill").frame(maxWidth:.infinity)
+                }.buttonStyle(ActionStyle())
+                Button { perform(false) } label: {
+                    Label("全部停录",systemImage:"stop.fill").frame(maxWidth:.infinity)
+                }.buttonStyle(ActionStyle(bright:false))
+            }.disabled(recorder.busy || recorder.requesting || recorder.boundCameras.isEmpty)
+        }
+        .padding(18).background(Color.ink)
+        .presentationDragIndicator(.visible)
+        .sheet(item:$selected,onDismiss:{ result = nil }) { slot in
+            if let link = recorder.cameras.first(where:{ $0.slot == slot }) {
+                DevicePanel(camera:link)
+            }
+        }
+        .onAppear { if camera.bound == nil && recorder.boundCameras.isEmpty { selected = .a } }
+    }
+}
+
+private struct CameraRow: View {
+    @ObservedObject var link: CameraLink
+    @EnvironmentObject private var r: Recorder
+    let now: Date
+    let open: () -> Void
+    let shutter: (Bool) -> Void
+
+    private var detail: String {
+        guard link.fresh else { return link.connecting ? "连接中" : link.ready ? "状态过期" : "未连接" }
+        let battery = link.reading?.battery.map { " · \($0)%" } ?? ""
+        if link.recording { return "录像中 " + MovieClock.text(link.movie.duration(at:now)) + battery }
+        return (link.reading?.mode?.name ?? "已连接") + battery
+    }
+
+    var body: some View {
+        HStack(spacing:10) {
+            Button(action:open) {
+                VStack(alignment:.leading,spacing:6) {
+                    HStack {
+                        Text(link.bound == nil ? "添加 \(link.slot.rawValue) 机位" : link.title)
+                            .font(.headline).lineLimit(1)
+                        Image(systemName:link.bound == nil ? "plus" : "chevron.right").font(.caption)
+                    }
+                    if link.bound != nil {
+                        Text(detail).font(.subheadline.monospacedDigit())
+                            .foregroundStyle(!link.fresh ? Color.orange : link.recording ? Color.red : Color.lime)
+                        if link.gpsSharing {
+                            Text(link.gpsStatus).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(r.busy)
+            if link.ready {
+                Button { shutter(!link.recording) } label: {
+                    Label(link.recording ? "停录" : "开录",systemImage:link.recording ? "stop.fill" : "video.fill")
+                        .font(.subheadline.bold()).frame(minWidth:78,minHeight:44)
+                        .foregroundStyle(link.recording ? Color.red : Color.lime)
+                        .background(Color.white.opacity(0.08),in:Capsule())
+                }.disabled(r.busy || r.requesting || !link.fresh)
+            }
+        }.padding(14).background(Color.tile,in:RoundedRectangle(cornerRadius:18))
     }
 }

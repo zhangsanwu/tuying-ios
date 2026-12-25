@@ -528,9 +528,9 @@ struct SettingsPage: View {
                     }
                     device
                     group("相机与语音") {
-                        Toggle(isOn:$camera.autoConnect) { row("antenna.radiowaves.left.and.right","打开 App 自动连接") }
+                        Toggle(isOn:$camera.autoConnect) { row("antenna.radiowaves.left.and.right","A 机位自动连接") }
                         Divider()
-                        Toggle(isOn:$camera.pushOnRecord) { row("location","开录后推送 GPS") }
+                        Toggle(isOn:$camera.pushOnRecord) { row("location","A 机位开录后推送 GPS") }
                         Divider()
                         Button { info = .voice } label:{ row("waveform","Siri 语音控制","查看口令") }
                     }
@@ -578,7 +578,7 @@ struct SettingsPage: View {
             HStack(spacing:14) {
                 CameraBadge().frame(width:67,height:43)
                 VStack(alignment:.leading,spacing:6) {
-                    Text("Action 5 Pro").font(.title3.bold())
+                    Text("相机与多机位").font(.title3.bold())
                     HStack {
                         Text(camera.ready ? "● 已连接" : camera.connecting ? "连接中…" : "点击连接").foregroundStyle(Color.lime)
                         if camera.ready,let battery = camera.reading?.battery { Text("电量 \(battery)%").foregroundStyle(.secondary) }
@@ -615,7 +615,7 @@ struct SettingsPage: View {
             VStack(alignment:.leading,spacing:16) {
                 Text(panel.rawValue).font(.title2.bold())
                 if panel == .voice {
-                    ForEach(["用途影轨迹开始录像","用途影轨迹停止录像","用途影轨迹继续录像","用途影轨迹标记精彩片段","查询途影轨迹相机状态","让途影轨迹切换到超级夜景","用途影轨迹结束行程"],id:\.self) { phrase in
+                    ForEach(["用途影轨迹开始录像","用途影轨迹停止录像","用途影轨迹继续录像","用途影轨迹全部开始录像","用途影轨迹全部停止录像","用途影轨迹标记精彩片段","查询途影轨迹相机状态","让途影轨迹切换到超级夜景","用途影轨迹结束行程"],id:\.self) { phrase in
                         Label(phrase,systemImage:"waveform").frame(maxWidth:.infinity,alignment:.leading)
                     }
                 } else {

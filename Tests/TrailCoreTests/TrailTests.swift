@@ -4,6 +4,61 @@ import XCTest
 
 final class TrailTests: XCTestCase {
     private let t = Date(timeIntervalSince1970: 1_700_000_000)
+    func testMultiCameraBindingsAndModelGate() {
+        XCTAssertEqual(CameraSlot.a.key("bound"), "osmo.bound")
+        for field in ["bound","auto","preflight","push","name"] {
+            XCTAssertEqual(Set(CameraSlot.allCases.map { $0.key(field) }).count, 4)
+        }
+        XCTAssertEqual(CameraModel.supported([0x44,0xff,0,0]), .action5Pro)
+        XCTAssertNil(CameraModel.supported([0,0,0,0]))
+    }
+
+    func testIndependentShuttersAndDisconnect() throws {
+        var session = CameraSession()
+        var a = RecordingDetector()
+        var b = RecordingDetector()
+        let frame: [UInt8] = [1,3,0,0,0,0,0]
+        var second = frame
+        second[5] = 1
+        XCTAssertNil(a.update(frame,now:t))
+        XCTAssertNil(b.update(frame,now:t))
+        session.observe(try XCTUnwrap(a.update(second,now:t.addingTimeInterval(1))).tagged(.a))
+        session.observe(try XCTUnwrap(b.update(second,now:t.addingTimeInterval(1.2))).tagged(.b))
+        b.disconnected()
+        session.observe(CameraEvent(kind:.lost,date:t,slot:.b))
+        session.observe(CameraEvent(kind:.stop,date:t,slot:.a))
+        XCTAssertEqual(session.open, [.b])
+        XCTAssertEqual(session.started, [.a,.b])
+        XCTAssertFalse(session.tracks(CameraEvent(kind:.lost,date:t,slot:.c)))
+        session.observe(CameraEvent(kind:.restored,date:t,slot:.b))
+        XCTAssertTrue(session.open.contains(.b))
+        let idle: [UInt8] = [1,1,0,0,0,0,0]
+        XCTAssertNil(b.update(idle,now:t))
+        XCTAssertNil(b.update(idle,now:t))
+        session.observe(try XCTUnwrap(b.update(idle,now:t)).tagged(.b))
+        XCTAssertTrue(session.open.isEmpty)
+    }
+
+    func testOneGPXWithIndependentCameraEvents() throws {
+        var trip = Trip(id:UUID())
+        trip.apply(.begin(t))
+        trip.apply(.sample(fix(0,0)))
+        let legacy = CameraEvent(kind:.start,date:t)
+        let previous = try JSONEncoder().encode(legacy)
+        XCTAssertEqual(try JSONDecoder().decode(CameraEvent.self,from:previous).channel, .a)
+        trip.apply(.camera(legacy))
+        for slot in [CameraSlot.b,.c,.d] {
+            trip.apply(.camera(legacy.tagged(slot)))
+            trip.apply(.camera(CameraEvent(kind:.stop,date:t.addingTimeInterval(1),slot:slot)))
+        }
+        trip.apply(.sample(fix(2,0.0001)))
+        let xml = String(decoding:try GPX.encode(trip)[0],as:UTF8.self)
+        XCTAssertEqual(xml.components(separatedBy:"<ty:camera ").count-1,1)
+        XCTAssertEqual(xml.components(separatedBy:"<ty:auxCamera ").count-1,6)
+        XCTAssertEqual(xml.components(separatedBy:"<trkpt ").count-1,2)
+        XCTAssertTrue(xml.contains("slot=\"D\""))
+    }
+
     func testSmartLocationPolicyAndMigration() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

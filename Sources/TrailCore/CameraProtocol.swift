@@ -1,12 +1,62 @@
 import Foundation
 
+enum CameraSlot: String, CaseIterable, Codable, Identifiable {
+    var id: String { rawValue }
+    case a = "A", b = "B", c = "C", d = "D"
+
+    // A keeps the original keys. Neither pairing identifiers nor nicknames go into GPX.
+    func key(_ property: String) -> String {
+        self == .a ? "osmo.\(property)" : "osmo.\(rawValue).\(property)"
+    }
+}
+
+enum CameraModel {
+    case action5Pro, pocket4
+
+    static func supported(_ id: [UInt8]) -> Self? {
+        switch id {
+        case [0,0,0x44,0xff], [0x44,0xff,0,0], [0,0,0xff,0x44]: return .action5Pro
+        default: return nil // No verified Pocket 4 R SDK identifier or command set yet.
+        }
+    }
+}
+
 struct CameraEvent: Codable, Equatable {
     enum Kind: String, Codable { case start, stop, lost, restored }
     let kind: Kind
     let date: Date
     var elapsed: Int = 0
     var mode: Int = 1
+    var slot: CameraSlot?
+    var channel: CameraSlot { slot ?? .a }
+
+    func tagged(_ channel: CameraSlot) -> Self {
+        var event = self
+        event.slot = channel
+        return event
+    }
 }
+
+/// An interrupted link does not imply the camera stopped. Keep each shutter independent.
+struct CameraSession {
+    private(set) var started: Set<CameraSlot> = []
+    private(set) var open: Set<CameraSlot> = []
+
+    mutating func observe(_ event: CameraEvent) {
+        switch event.kind {
+        case .start:
+            started.insert(event.channel)
+            open.insert(event.channel)
+        case .stop: open.remove(event.channel)
+        case .lost, .restored: break
+        }
+    }
+
+    func tracks(_ event: CameraEvent) -> Bool {
+        event.kind == .start || started.contains(event.channel)
+    }
+}
+
 
 // Pure state machine. A photo also sets status 3, and pre-record can have a nonzero counter.
 struct RecordingDetector {
@@ -82,7 +132,7 @@ struct OsmoFrame {
         guard group == 0, command == 25, !reply, body.count >= 29,
               body[26] == 2, body[27] == 0, body[28] == 0 else { return false }
         let model = Array(body.prefix(4))
-        return model == [0,0,0x44,0xff] || model == [0x44,0xff,0,0] || model == [0,0,0xff,0x44]
+        return CameraModel.supported(model) == .action5Pro
     }
 }
 

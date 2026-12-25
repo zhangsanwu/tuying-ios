@@ -213,8 +213,8 @@ private struct TripCard {
             if state.waiting == true {
                 Text("按相机录像键开始行程").foregroundStyle(lime)
             } else if filming {
-                Button(intent:CameraTrailIntent(id:id,start:false)) {
-                    Label("停止录像",systemImage:"stop.fill")
+                Button(intent:CameraTrailIntent(id:id,start:false,slot:state.slot)) {
+                    Label((state.slot ?? "A") + " 停止录像",systemImage:"stop.fill")
                         .frame(maxWidth:.infinity,minHeight:36)
                         .foregroundStyle(Color(red:1,green:0.54,blue:0.55)).background(Color.red.opacity(0.24),in:Capsule())
                 }
@@ -223,8 +223,8 @@ private struct TripCard {
             } else {
                 Button(intent: PauseTrailIntent(id: id)) { primary }.disabled(lost)
                 if state.canFilm == true && !lost {
-                    Button(intent:CameraTrailIntent(id:id,start:true)) {
-                        Image(systemName:"video.fill").frame(width:42,height:36)
+                    Button(intent:CameraTrailIntent(id:id,start:true,slot:state.slot)) {
+                        Label(state.slot ?? "A",systemImage:"video.fill").frame(minWidth:56,minHeight:36)
                             .background(.white.opacity(0.15),in:Capsule())
                     }.accessibilityLabel("开始录像")
                 }

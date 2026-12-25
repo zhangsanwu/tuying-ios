@@ -20,7 +20,7 @@ struct PauseTrailIntent: LiveActivityIntent {
         #if !TRAIL_WIDGET
         let recorder = Recorder.shared
         if recorder.trip?.id.uuidString == tripID, recorder.active,
-           !recorder.busy, !recorder.camera.recording {
+           !recorder.busy, !recorder.filming {
             recorder.pause()
             await recorder.live.waitForDelivery()
         }
@@ -79,7 +79,9 @@ struct CameraTrailIntent: LiveActivityIntent {
     @Parameter(title: "开始录像") var startVideo: Bool
 
     init() {}
-    init(id:String, start:Bool) {
+    @Parameter(title:"机位") var slot: String?
+    init(id:String, start:Bool, slot:String?) {
+        self.slot = slot
         tripID = id
         startVideo = start
     }
@@ -89,8 +91,9 @@ struct CameraTrailIntent: LiveActivityIntent {
         #if !TRAIL_WIDGET
         let r = Recorder.shared
         if r.trip?.id.uuidString == tripID, r.active, !r.busy,
-           r.camera.recording != startVideo {
-        let error = await r.runCamera(startVideo ? .start : .stop)
+           let target = r.cameras.first(where:{ $0.slot.rawValue == (slot ?? "A") }),
+           target.fresh, target.recording != startVideo {
+        let error = await r.runCamera(startVideo ? .start : .stop, on:target)
         if r.trip?.id.uuidString == tripID {
             r.live.cameraIssue = error == nil ? nil : "请在机身确认"
             r.live.refresh(r)

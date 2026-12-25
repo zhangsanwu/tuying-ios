@@ -10,6 +10,7 @@ struct LiveSnapshot: Codable, Hashable {
     let marks: Int
     let route: String?
     var camera: String? = nil
+    var slot: String? = nil
     var waiting: Bool? = nil
     var battery: Int? = nil
 

@@ -190,13 +190,13 @@ struct RecordPage: View {
             guard open, let id = r.trip?.id else { confirm = false; return }
             confirm = false
             var rows:[TrayItem] = []
-            if camera.fresh || (!r.linked && !camera.recording) {
-                rows.append(TrayItem("checkmark.circle",camera.ready && camera.recording ? "停止录像并保存" : "结束并保存",danger:true) {
+            if !r.uncertain || r.filming {
+                rows.append(TrayItem("checkmark.circle",r.filming ? "全部停录并保存" : "结束并保存",danger:true) {
                     guard r.trip?.id == id else { return }
                     Task { if let error = await r.endJourney() { r.message = error } }
                 })
             }
-            if (!camera.fresh && (r.linked || camera.recording)) || (r.linked && !camera.recording && camera.reading?.idle != true) {
+            if r.uncertain {
                 rows.append(TrayItem("iphone","仅保存手机行程，请在机身确认录像状态") {
                     if r.trip?.id == id && !r.busy { r.finish() }
                 })
