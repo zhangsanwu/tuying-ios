@@ -75,7 +75,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var receipt: UInt8?
     private var waitingSequence: UInt16?
     private var sawIdle = false
-    private var session = UUID()
+    private(set) var session = UUID()
     var fresh: Bool { ready && Date().timeIntervalSince(lastReading) < 3 }
     var canSwitch: Bool { ready && !recording && pending == nil && reading?.idle == true }
 
@@ -733,7 +733,7 @@ struct CameraPanel: View {
                         HStack {
                             Text("已连接 \(connected) / \(devices.count)")
                             Spacer()
-                            Text("记录页快门控制 A")
+                            Text("长按记录页快门可单独控制")
                         }.font(.footnote).foregroundStyle(.secondary)
                         ForEach(recorder.cameras, id:\.slot) { link in
                             CameraRow(link:link, now:tick.date, open:{ selected = link.slot },

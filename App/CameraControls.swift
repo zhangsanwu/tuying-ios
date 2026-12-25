@@ -4,7 +4,7 @@ import UIKit
 struct CameraHeader: View {
     @ObservedObject var camera: CameraLink
     @Binding var showPanel: Bool
-    @Binding var showModes: Bool
+    @Binding var modeSlot: CameraSlot?
     @Binding var showMenu: Bool
     @EnvironmentObject private var recorder: Recorder
 
@@ -15,12 +15,12 @@ struct CameraHeader: View {
                     HStack(spacing:10) {
                         if camera.ready {
                             CameraBadge().frame(width:54,height:34)
-                            Text("A · Action 5 Pro").font(.headline)
+                            Text(camera.title).font(.headline)
                         } else {
                             BluetoothMark().stroke(.white.opacity(0.85),style:StrokeStyle(lineWidth:1.7,lineCap:.round,lineJoin:.round))
                                 .frame(width:14,height:22).frame(width:38,height:38)
                                 .background(.white.opacity(0.08),in:Circle())
-                            Text(camera.bound == nil ? "连接大疆相机" : "A · Action 5 Pro").font(.subheadline.bold())
+                            Text(camera.bound == nil ? "连接大疆相机" : camera.title).font(.subheadline.bold())
                             Image(systemName:"chevron.right").font(.caption)
                         }
                         Spacer(minLength:0)
@@ -43,14 +43,14 @@ struct CameraHeader: View {
             if camera.ready {
                 HStack(spacing:16) {
                     let mode = camera.reading?.mode
-                    Button { showModes = true } label: {
+                    Button { modeSlot = camera.slot } label: {
                         HStack(spacing:5) {
                             Image(systemName:mode?.icon ?? "video")
-                            Text(mode?.name ?? "切换模式")
+                            Text(camera.slot.rawValue + " · " + (mode?.name ?? "切换模式"))
                             if camera.canSwitch { Image(systemName:"chevron.down").font(.caption.bold()) }
                         }.padding(.horizontal,14).frame(height:31)
                             .foregroundStyle(.black).background(Color.lime,in:Capsule()).frame(height:36)
-                    }.disabled(!camera.canSwitch || recorder.busy)
+                    }.disabled(!camera.fresh || !camera.canSwitch || recorder.busy)
                     Divider().frame(height:18)
                     Text(camera.reading?.format ?? "—").foregroundStyle(.secondary)
                 }.font(.subheadline.weight(.semibold))
@@ -62,18 +62,24 @@ struct CameraHeader: View {
 
 struct CaptureButtons: View {
     @ObservedObject var camera: CameraLink
+    let plan: ShutterPlan
+    let now: Date
     let compact: Bool
     @Binding var showPanel: Bool
     @EnvironmentObject private var r: Recorder
     @Environment(\.openURL) private var openURL
 
-    private var photo: Bool { camera.reading?.mode == .photo }
-    private var filming: Bool { camera.ready && camera.recording }
-    private var action: CameraCommand { filming ? .stop : photo ? .photo : .start }
+    private var photo: Bool { !plan.multiple && camera.reading?.mode == .photo }
+    private var filming: Bool { plan.stopping }
     private var paused: Bool { r.trip != nil && !r.active }
     private var title: String {
-        if let pending = camera.pending { return pending.label }
+        if let pending = r.cameras.compactMap({ $0.pending }).first { return pending.label }
+        if plan.multiple {
+            if plan.action == nil { return "查看机位" }
+            return filming ? "全部停止录像" : "全部开始录像"
+        }
         if !camera.ready { return camera.connecting ? "查看连接" : camera.bound == nil ? "连接相机" : "重新连接" }
+        if plan.action == nil { return "查看机位" }
         if filming { return "停止录像" }
         if photo { return "拍照" }
         return r.trip != nil && camera.movie.previous != nil ? "继续录像" : "开始录像"
@@ -81,9 +87,19 @@ struct CaptureButtons: View {
     private var hint: String {
         if r.denied { return "点左侧前往设置，允许精确定位" }
         if r.requesting { return "等待定位授权" }
-        if r.boundCameras.count > 1 {
-            let count = r.cameras.filter { $0.fresh && $0.recording }.count
-            return "\(count) 台录像中 · 快门控制 A · 点相机栏管理全部"
+        let offline = r.cameras.filter { !$0.ready && r.session.open.contains($0.slot) }
+        if !offline.isEmpty {
+            return offline.map { $0.slot.rawValue }.joined(separator:"、") + " 断连 · 请检查机身是否仍在录像"
+        }
+        if plan.multiple {
+            let stale = plan.devices.filter { !$0.fresh }.map { $0.slot.rawValue }
+            if !stale.isEmpty { return stale.joined(separator:"、") + " 状态待确认 · 长按单独控制" }
+            if paused && !filming { return "请先恢复行程 · 长按单独控制" }
+            if !filming {
+                let skipped = plan.devices.filter { $0.action != .start }.map { $0.slot.rawValue }
+                if !skipped.isEmpty { return skipped.joined(separator:"、") + " 无法开录 · 长按单独控制" }
+            }
+            return "\(camera.slot.rawValue) 机位计时 · 长按快门单独控制"
         }
         if !camera.ready { return r.active ? "手机继续记录行程" : camera.bound == nil ? "先打开相机电源，也可仅记录行程" : "请手动开机后重新连接" }
         if let warning = camera.reading?.warning { return warning }
@@ -96,26 +112,31 @@ struct CaptureButtons: View {
         if r.active { return "手机行程记录中" }
         return "开录同步记录行程"
     }
-    private var allowed: Bool {
-        guard !r.busy && !r.requesting else { return false }
-        guard camera.ready else { return true }
-        if action == .start && (r.denied || paused) { return false }
-        guard let reading = camera.reading else { return false }
-        return action.allowed(reading,recording:camera.recording)
+    private var locked: Bool { r.busy || r.requesting }
+    private var needsResume: Bool { (r.denied || paused) && plan.action == .start }
+
+    private var state: String {
+        if plan.multiple {
+            let slots = plan.devices.map { $0.slot.rawValue }.joined(separator:" ")
+            return "\(slots)  ·  \(plan.recordingCount)/\(plan.devices.count) 台录像中"
+        }
+        if !camera.fresh { return r.linked || camera.ready ? "录像状态待确认" : "相机未连接" }
+        if filming { return "录像中" }
+        if photo { return "拍照模式" }
+        if camera.movie.previous != nil { return "已停录" }
+        return r.active ? "未录像" : "相机就绪"
     }
 
     private func readout(_ now:Date) -> some View {
         let known = camera.fresh
         let stopped = known && !filming && !photo && camera.movie.previous != nil
-        let state = !known ? (r.linked || camera.ready ? "录像状态待确认" : "相机未连接") :
-            filming ? "录像中" : photo ? "拍照模式" : stopped ? "已停录" : r.active ? "未录像" : "相机就绪"
         return VStack(spacing:3) {
             HStack(spacing:7) {
                 Image(systemName:filming && known ? "circle.fill" : photo ? "camera" : "video")
                     .foregroundStyle(filming && known ? Color.red : Color.white)
                 Text(state).font(.subheadline.bold())
             }.padding(.horizontal,16).frame(height:31).background(.white.opacity(0.12),in:RoundedRectangle(cornerRadius:10))
-            if stopped { Text("上段录像").font(.caption).foregroundStyle(.secondary) }
+            if stopped { Text(camera.slot.rawValue + " · 上段录像").font(.caption).foregroundStyle(.secondary) }
             if known && !photo {
                 Text(MovieClock.text(camera.movie.duration(at:now)))
                     .font(.system(size:compact ? 37 : 46,weight:.heavy,design:.rounded)).monospacedDigit()
@@ -128,7 +149,7 @@ struct CaptureButtons: View {
 
     var body: some View {
         VStack(spacing:0) {
-            TimelineView(.periodic(from:.now,by:1)) { tick in readout(tick.date) }
+            readout(now)
             HStack(alignment:.center,spacing:6) {
                 side(leftLabel,leftIcon,paused ? .lime : .white) {
                     if r.denied {
@@ -137,7 +158,16 @@ struct CaptureButtons: View {
                     else if r.active { r.pause() }
                     else { r.request() }
                 }.disabled(r.requesting || r.busy || (r.filming && r.active))
-                shutter
+                if plan.multiple {
+                    shutter.contextMenu {
+                        ForEach(plan.devices) { device in
+                            singleControl(device)
+                        }
+                        Button("管理机位",systemImage:"square.stack.3d.up") { showPanel = true }
+                    }.accessibilityHint("长按可单独控制机位")
+                } else {
+                    shutter
+                }
                 let count = r.trip?.markers.count ?? 0
                 side(count == 0 ? "标记" : "标记 \(count)","flag",.yellow) { r.mark() }
                     .disabled(!r.active || r.latest == nil)
@@ -167,18 +197,32 @@ struct CaptureButtons: View {
             }.frame(maxWidth:.infinity)
         }
     }
+    private func singleControl(_ device: ShutterPlan.Device) -> some View {
+        let name = r.cameras.first { $0.slot == device.slot }?.title ?? device.slot.rawValue
+        let action = device.action
+        let label = action == nil ? "暂不可用" : action == .stop ? "停止录像" : action == .photo ? "拍照" : "开始录像"
+        let icon = action == .stop ? "stop.circle" : action == .photo ? "camera" : "video"
+        return Button(name + " · " + label,systemImage:icon) {
+            r.controlShutter(plan,only:device.slot)
+        }.disabled(locked || action == nil || (action == .start && (r.denied || paused)))
+    }
+
     private var shutter:some View {
         let size: CGFloat = compact ? 96 : 119
-        let color:Color = !allowed ? .gray : filming ? .red : photo ? .white : .lime
+        let unavailable = plan.action == nil && camera.ready
+        let color:Color = locked || needsResume || unavailable ? .gray : filming ? .red : photo ? .white : .lime
         return Button {
-            if camera.ready { r.control(action) } else { showPanel = true }
+            if plan.action == nil { showPanel = true }
+            else if !needsResume { r.controlShutter(plan) }
         } label: {
             VStack(spacing:5) {
                 ZStack {
                     Circle().strokeBorder(color,lineWidth:6)
                     Circle().fill(filming ? Color.black : color).padding(11)
                     if filming { Circle().strokeBorder(color,lineWidth:4).padding(10) }
-                    if !camera.ready {
+                    if unavailable {
+                        Image(systemName:"square.stack.3d.up").font(.title).foregroundStyle(filming ? Color.white : .black)
+                    } else if !camera.ready {
                         BluetoothMark().stroke(.black,style:StrokeStyle(lineWidth:4,lineCap:.round,lineJoin:.round)).frame(width:23,height:36)
                     } else {
                         Image(systemName:filming ? "stop.fill" : photo ? "camera.fill" : "video.fill")
@@ -187,7 +231,7 @@ struct CaptureButtons: View {
                 }.frame(width:size,height:size)
                 Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
             }
-        }.disabled(!allowed)
+        }.disabled(locked || needsResume)
     }
 }
 
@@ -201,7 +245,7 @@ struct ModePicker: View {
         let selected = camera.reading?.mode == mode
         return Button {
             guard !selected else { return }
-            Task { error = await r.runCamera(.mode(mode)) }
+            Task { error = await r.runCamera(.mode(mode),on:camera) }
         } label: {
             VStack(spacing:9) {
                 Image(systemName:mode.icon).font(.title2)
@@ -214,7 +258,7 @@ struct ModePicker: View {
                 .overlay(alignment:.topTrailing) {
                     if selected { Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.lime).padding(7) }
                 }
-        }.disabled(!camera.canSwitch || r.busy)
+        }.disabled(!camera.fresh || !camera.canSwitch || r.busy)
     }
 
     var body: some View {
@@ -225,7 +269,7 @@ struct ModePicker: View {
                     Spacer()
                     Button { dismiss() } label: { Image(systemName:"xmark").padding(11).background(.thinMaterial,in:Circle()) }
                 }
-                Label(camera.ready ? "Action 5 Pro" : "相机已断开",systemImage:"circle.fill")
+                Label(camera.ready ? camera.title : "相机已断开",systemImage:"circle.fill")
                     .font(.subheadline).foregroundStyle(camera.ready ? Color.lime : Color.orange)
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:3),spacing:10) {
                     ForEach(Array(CaptureMode.allCases.dropLast()),id:\.rawValue) { choice($0) }

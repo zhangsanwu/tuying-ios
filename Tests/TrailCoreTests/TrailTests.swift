@@ -4,6 +4,67 @@ import XCTest
 
 final class TrailTests: XCTestCase {
     private let t = Date(timeIntervalSince1970: 1_700_000_000)
+    private func device(_ slot: CameraSlot, mode: UInt8 = 1, recording: Bool = false,
+                        fresh: Bool = true, session: UUID = UUID(), seconds: UInt8 = 0) -> ShutterPlan.Device {
+        let reading = CameraReadout([mode,recording ? 3 : 1,16,6,0,seconds,0])
+        return ShutterPlan.Device(slot:slot,session:session,reading:fresh ? reading : nil,recording:recording)
+    }
+
+    func testSingleShutterFollowsConnectedDevice() {
+        XCTAssertNil(ShutterPlan(devices:[]).action)
+        let b = ShutterPlan(devices:[device(.b)])
+        XCTAssertEqual(b.focus,.b)
+        XCTAssertEqual(b.action,.start)
+        XCTAssertNil(b.single(.a).action)
+        XCTAssertEqual(ShutterPlan(devices:[device(.c,mode:5)]).action,.photo)
+        XCTAssertEqual(ShutterPlan(devices:[device(.d,recording:true)]).action,.stop)
+    }
+
+    func testGroupShutterStopsFirstAndAllowsIndividualStart() {
+        let a = device(.a)
+        let idle = ShutterPlan(devices:[a,device(.b,mode:40)])
+        XCTAssertEqual(idle.action,.start)
+        let mixed = ShutterPlan(devices:[a,device(.b,recording:true)])
+        XCTAssertEqual(mixed.action,.stop)
+        XCTAssertEqual(mixed.recordingCount,1)
+        XCTAssertEqual(mixed.focus,.b)
+        XCTAssertEqual(mixed.single(.a).action,.start)
+        XCTAssertEqual(mixed.single(.b).action,.stop)
+        let all = ShutterPlan(devices:CameraSlot.allCases.map { device($0,recording:true) })
+        XCTAssertEqual(all.recordingCount,4)
+        XCTAssertEqual(all.action,.stop)
+    }
+
+    func testGroupShutterNeverConvertsVideoToPhoto() {
+        let photo = device(.a,mode:5)
+        let mixed = ShutterPlan(devices:[photo,device(.b)])
+        XCTAssertEqual(mixed.action,.start)
+        XCTAssertEqual(mixed.focus,.b)
+        XCTAssertEqual(mixed.single(.a).action,.photo)
+        XCTAssertNil(ShutterPlan(devices:[photo,device(.b,mode:5)]).action)
+        XCTAssertNil(ShutterPlan(devices:[device(.a,mode:255),device(.b,fresh:false)]).action)
+    }
+
+    func testStaleRecordingDoesNotInvertGroupIntent() {
+        let stale = device(.a,recording:true,fresh:false)
+        XCTAssertNil(ShutterPlan(devices:[stale,device(.b)]).action)
+        let plan = ShutterPlan(devices:[stale,device(.b,recording:true)])
+        XCTAssertEqual(plan.focus,.b)
+        XCTAssertEqual(plan.action,.stop)
+        XCTAssertNil(plan.single(.a).action)
+    }
+
+    func testShutterSelectionExpiresOnReconnectOrModeChangeButNotClockTick() {
+        let id = UUID()
+        let plan = ShutterPlan(devices:[device(.a),device(.b,recording:true,session:id)])
+        let selection = plan.single(.b)
+        XCTAssertNotEqual(plan,selection)
+        XCTAssertEqual(selection,ShutterPlan(devices:[device(.b,recording:true,session:id,seconds:5)]))
+        XCTAssertNotEqual(selection,ShutterPlan(devices:[device(.b,recording:true)]))
+        XCTAssertNotEqual(selection,ShutterPlan(devices:[device(.b,mode:40,recording:true,session:id)]))
+        XCTAssertNotEqual(selection,ShutterPlan(devices:[device(.b,session:id)]))
+    }
+
     func testMultiCameraBindingsAndModelGate() {
         XCTAssertEqual(CameraSlot.a.key("bound"), "osmo.bound")
         for field in ["bound","auto","preflight","push","name"] {

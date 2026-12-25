@@ -28,6 +28,11 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     let cameras = CameraSlot.allCases.map { CameraLink(slot:$0) }
     var camera: CameraLink { cameras[0] }
+    var shutterPlan: ShutterPlan {
+        ShutterPlan(devices:cameras.filter { $0.ready }.map {
+            ShutterPlan.Device(slot:$0.slot,session:$0.session,reading:$0.fresh ? $0.reading : nil,recording:$0.recording)
+        })
+    }
     var boundCameras: [CameraLink] { cameras.filter { $0.bound != nil } }
     private(set) var session = CameraSession()
     var filming: Bool { cameras.contains { $0.ready && $0.recording } }
@@ -478,7 +483,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         live.cameraIssue = nil
         defer { busy = false }
         var failures = [CameraSlot:String]()
-        var candidates = [CameraLink]()
+        var candidates = [(device:CameraLink, session:UUID)]()
         for device in targets {
             guard device.fresh, let reading = device.reading else {
                 failures[device.slot] = "未连接或状态过期"
@@ -493,13 +498,13 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 continue
             }
             if action.allowed(reading,recording:device.recording) {
-                candidates.append(device)
+                candidates.append((device, device.session))
             } else {
                 failures[device.slot] = reading.warning ?? "当前模式或状态不支持"
             }
         }
         var armedHere = false
-        if action == .start, let first = candidates.first {
+        if action == .start, let first = candidates.first?.device {
             guard trip == nil || active else { return "请先恢复行程" }
             if standby == nil && trip == nil {
                 guard UIApplication.shared.applicationState == .active else { return "请打开途影轨迹以开启定位" }
@@ -513,13 +518,15 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
         }
         // Launch all writes before waiting for any one camera to report its new state.
-        let commands = candidates.map { device in
+        let commands = candidates.map { device, session in
             Task { @MainActor () -> String? in
+                guard device.session == session else { return "连接已变化，请重新操作" }
                 if action == .start && (!device.ready || (self.standby == nil && !self.active)) { return "无法开录" }
                 return await device.issue(action)
             }
         }
-        for (device, task) in zip(candidates, commands) {
+        for (candidate, task) in zip(candidates, commands) {
+            let device = candidate.device
             if let reason = await task.value { failures[device.slot] = reason }
             else if action == .start && !(active && session.open.contains(device.slot)) {
                 failures[device.slot] = "请检查录像及行程状态"
@@ -533,9 +540,19 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         return targets.count == 1 ? details : "已确认 \(targets.count - failures.count)/\(targets.count) 台。\(details)"
     }
 
-    func control(_ action: CameraCommand) {
+    func controlShutter(_ displayed: ShutterPlan, only slot: CameraSlot? = nil) {
+        guard !busy, !requesting else { return }
+        let selected = slot.map { displayed.single($0) } ?? displayed
+        guard let action = selected.action else { return }
         Task {
-            if let error = await runCamera(action) { message = error }
+            let current = shutterPlan
+            guard selected == (slot.map { current.single($0) } ?? current) else {
+                message = "机位连接或拍摄状态已变化，请确认后再操作。"
+                return
+            }
+            let slots = Set(selected.devices.map(\.slot))
+            let targets = cameras.filter { slots.contains($0.slot) }
+            if let error = await command(action,targets:targets) { message = error }
             else if action == .photo { message = "相机已接受拍照指令" }
         }
     }

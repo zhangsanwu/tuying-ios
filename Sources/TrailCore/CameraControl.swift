@@ -119,6 +119,47 @@ enum CameraCommand: Equatable {
     }
 }
 
+// Capture the scope and intent shown to the user, without volatile battery or clock data.
+struct ShutterPlan: Equatable {
+    struct Device: Equatable, Identifiable {
+        let slot: CameraSlot
+        let session: UUID
+        let mode: CaptureMode?
+        let recording: Bool
+        let fresh: Bool
+        let action: CameraCommand?
+        var id: CameraSlot { slot }
+
+        init(slot: CameraSlot, session: UUID, reading: CameraReadout?, recording: Bool) {
+            self.slot = slot
+            self.session = session
+            self.recording = recording
+            mode = reading?.mode
+            fresh = reading != nil
+            let intent: CameraCommand = recording ? .stop : reading?.mode == .photo ? .photo : .start
+            action = reading.flatMap { intent.allowed($0,recording:recording) ? intent : nil }
+        }
+    }
+
+    let devices: [Device]
+    var multiple: Bool { devices.count > 1 }
+    var recordingCount: Int { devices.filter { $0.fresh && $0.recording }.count }
+    var stopping: Bool { devices.contains { $0.recording } }
+    var action: CameraCommand? {
+        guard multiple else { return devices.first?.action }
+        // Never take a photo from a group video command or restart an idle camera on stop.
+        let intent: CameraCommand = stopping ? .stop : .start
+        return devices.contains { $0.action == intent } ? intent : nil
+    }
+    var focus: CameraSlot? {
+        (devices.first { $0.action == .stop } ?? devices.first { $0.action == .start }
+            ?? devices.first { $0.fresh } ?? devices.first)?.slot
+    }
+    func single(_ slot: CameraSlot) -> ShutterPlan {
+        ShutterPlan(devices:devices.filter { $0.slot == slot })
+    }
+}
+
 struct MovieClock: Equatable {
     private(set) var start: Date?
     private(set) var previous: Int?

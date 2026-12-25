@@ -97,7 +97,7 @@ struct ActionStyle: ButtonStyle {
 
 struct RecordPage: View {
     @ObservedObject var camera: CameraLink
-    @State private var showModes = false
+    @State private var modeSlot: CameraSlot?
     @EnvironmentObject private var maps: MapSettings
     @EnvironmentObject private var r: Recorder
     @State private var cameraSheet = false
@@ -160,8 +160,15 @@ struct RecordPage: View {
                         if r.blocked {
                             Button("重试恢复") { r.restore() }.buttonStyle(ActionStyle()).padding()
                         } else {
-                            CameraHeader(camera:camera,showPanel:$cameraSheet,showModes:$showModes,showMenu:$showMenu)
-                            CaptureButtons(camera:camera,compact:compact,showPanel:$cameraSheet)
+                            TimelineView(.periodic(from:.now,by:1)) { tick in
+                                let plan = r.shutterPlan
+                                let focus = r.cameras.first { $0.slot == plan.focus }
+                                    ?? r.boundCameras.first ?? camera
+                                VStack(spacing:0) {
+                                    CameraHeader(camera:focus,showPanel:$cameraSheet,modeSlot:$modeSlot,showMenu:$showMenu)
+                                    CaptureButtons(camera:focus,plan:plan,now:tick.date,compact:compact,showPanel:$cameraSheet)
+                                }
+                            }
                         }
                     }
                 }
@@ -183,7 +190,11 @@ struct RecordPage: View {
         .sheet(isPresented:$cameraSheet) {
             CameraPanel(camera:camera)
         }
-        .sheet(isPresented:$showModes) { ModePicker(camera:camera).presentationDetents([.fraction(0.78),.large]) }
+        .sheet(item:$modeSlot) { slot in
+            if let link = r.cameras.first(where:{ $0.slot == slot }) {
+                ModePicker(camera:link).presentationDetents([.fraction(0.78),.large])
+            }
+        }
         .sheet(isPresented:$namingMarks) { MarkerNames() }
         .sheet(isPresented:$editingPlaces) { PlaceEditor(tripID:r.trip?.id,current:places) }
         .onChange(of:confirm) { _,open in
