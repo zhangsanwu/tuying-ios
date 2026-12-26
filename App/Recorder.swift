@@ -26,7 +26,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         if trip?.id.uuidString == pendingResume, !blocked, !active { request() }
     }
 
-    let phone = PhoneCapture()
     let cameras = CameraSlot.allCases.map { CameraLink(slot:$0) }
     var camera: CameraLink { cameras[0] }
     var shutterPlan: ShutterPlan {
@@ -36,7 +35,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
     var boundCameras: [CameraLink] { cameras.filter { $0.bound != nil } }
     private(set) var session = CameraSession()
-    var filming: Bool { phone.recording || cameras.contains { $0.ready && $0.recording } }
+    var filming: Bool { cameras.contains { $0.ready && $0.recording } }
     var uncertain: Bool {
         cameras.contains { device in
             (session.open.contains(device.slot) || device.recording || device.reading?.shooting == true)
@@ -134,8 +133,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             if trip != nil && session.tracks(event) {
                 try storage.append(.camera(event), to: &trip!)
                 session.observe(event)
-                if event.kind == .start { phone.confirmed(event.channel) }
-                if event.kind == .stop && session.open.isEmpty { phone.stop() }
             }
             updateCameraStatus()
             live.refresh(self)
@@ -453,10 +450,10 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func group(_ start: Bool) async -> String? {
-        await command(start ? .start : .stop, targets:boundCameras,together:true)
+        await command(start ? .start : .stop, targets:boundCameras)
     }
 
-    private func command(_ action: CameraCommand, targets: [CameraLink], together:Bool = false) async -> String? {
+    private func command(_ action: CameraCommand, targets: [CameraLink]) async -> String? {
         guard !targets.isEmpty else { return "请先绑定相机" }
         guard !busy, !blocked, !requesting else { return "请先完成当前操作" }
         busy = true
@@ -483,7 +480,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 failures[device.slot] = reading.warning ?? "当前模式或状态不支持"
             }
         }
-        if together && action == .stop { phone.stop() }
         var armedHere = false
         if action == .start, let first = candidates.first?.device {
             guard trip == nil || active else { return "请先恢复行程" }
@@ -498,16 +494,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 guard !denied && linked && !blocked else { return "请检查精确定位权限和相机连接" }
             }
         }
-        if together, action == .start, phone.enabled, !phone.recording, let first = candidates.first {
-            do {
-                try await phone.prepare(fps:first.device.reading?.frameRate,previewOnly:false)
-                phone.target(Set(candidates.map { $0.device.slot }))
-            } catch {
-                if armedHere && standby != nil { cameraUnavailable() }
-                return "未发出开录指令 · " + error.localizedDescription
-            }
-        }
-        defer { phone.cancelPending() }
         // Launch all writes before waiting for any one camera to report its new state.
         let commands = candidates.map { device, session in
             Task { @MainActor () -> String? in
@@ -543,19 +529,18 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
             let slots = Set(selected.devices.map(\.slot))
             let targets = cameras.filter { slots.contains($0.slot) }
-            if let error = await command(action,targets:targets,together:slot == nil) { message = error }
+            if let error = await command(action,targets:targets) { message = error }
             else if action == .photo { message = "相机已接受拍照指令" }
         }
     }
 
     func endJourney() async -> String? {
         guard !busy, trip != nil, !blocked else { return "当前无法结束行程" }
-        phone.stop()
         let running = cameras.filter { $0.ready && $0.recording }
         if !running.isEmpty, let error = await command(.stop, targets:running) {
             return error + "，行程已保留"
         }
-        guard !uncertain, !cameras.contains(where:{ $0.ready && $0.recording }), session.open.isEmpty else {
+        guard !uncertain, !filming, session.open.isEmpty else {
             return "仍有机位未确认停录，行程已保留。请检查机身或选择仅保存手机行程。"
         }
         finish()
@@ -582,7 +567,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func finish() {
         guard let storage, trip != nil, !blocked else { return }
-        phone.stop()
         stopGPS()
         do {
             try storage.append(.end(Date()), to: &trip!)

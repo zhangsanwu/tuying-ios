@@ -200,9 +200,6 @@
 				C00000000000000000000015,
 				C00000000000000000000013,
 				C00000000000000000000009,
-				D31000000000000000000000,
-				D31000000000000000000001,
-				D31000000000000000000002,
 				C00000000000000000000007,
 				B00000000000000000000011,
 				B00000000000000000000012,
@@ -235,9 +232,6 @@
 				C00000000000000000000016,
 				C00000000000000000000014,
 				C00000000000000000000010,
-				D32000000000000000000000,
-				D32000000000000000000001,
-				D32000000000000000000002,
 				C00000000000000000000008,
 				A00000000000000000000202,
 				A00000000000000000000203,
@@ -354,14 +348,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				SWIFT_OBJC_BRIDGING_HEADER = App/TrailMap.h;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(inherited) $(PROJECT_DIR)/Vendor";
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(inherited) -ObjC -framework MAMapKit -framework AMapFoundationKit -framework QuartzCore -framework CoreLocation -framework SystemConfiguration -framework CoreTelephony -framework Security -framework OpenGLES -framework CoreText -framework CoreGraphics -framework GLKit -framework Metal -framework MetalKit -framework CoreMotion -framework Accelerate -framework ImageIO -framework AVFoundation -lz -lc++ -lsqlite3";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
-				MARKETING_VERSION = 1.13.0;
+				MARKETING_VERSION = 1.13.1;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tuying.trail;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -375,14 +369,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				SWIFT_OBJC_BRIDGING_HEADER = App/TrailMap.h;
 				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = "$(inherited) $(PROJECT_DIR)/Vendor";
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = "$(inherited) -ObjC -framework MAMapKit -framework AMapFoundationKit -framework QuartzCore -framework CoreLocation -framework SystemConfiguration -framework CoreTelephony -framework Security -framework OpenGLES -framework CoreText -framework CoreGraphics -framework GLKit -framework Metal -framework MetalKit -framework CoreMotion -framework Accelerate -framework ImageIO -framework AVFoundation -lz -lc++ -lsqlite3";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
-				MARKETING_VERSION = 1.13.0;
+				MARKETING_VERSION = 1.13.1;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tuying.trail;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -518,11 +512,11 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Widget.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 1.13.0;
+				MARKETING_VERSION = 1.13.1;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tuying.trail.TripLive;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -538,11 +532,11 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 29;
+				CURRENT_PROJECT_VERSION = 30;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Widget.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 1.13.0;
+				MARKETING_VERSION = 1.13.1;
 				PRODUCT_BUNDLE_IDENTIFIER = app.tuying.trail.TripLive;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -573,12 +567,6 @@
 			isa = PBXBuildFile;
 			fileRef = C00000000000000000000002;
 		};
-		D31000000000000000000000 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/PhoneCapture.swift"; sourceTree = "<group>"; };
-		D32000000000000000000000 = {isa = PBXBuildFile; fileRef = D31000000000000000000000; };
-		D31000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/PhoneSettings.swift"; sourceTree = "<group>"; };
-		D32000000000000000000001 = {isa = PBXBuildFile; fileRef = D31000000000000000000001; };
-		D31000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/TrailCore/PhoneProfile.swift"; sourceTree = "<group>"; };
-		D32000000000000000000002 = {isa = PBXBuildFile; fileRef = D31000000000000000000002; };
 		C00000000000000000000007 = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;

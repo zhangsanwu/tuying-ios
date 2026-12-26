@@ -49,7 +49,6 @@ struct TuyingApp: App {
             }
             .onAppear { recorder.opened(); recorder.resumeIfReady() }
             .onChange(of: phase) { _, newPhase in
-                if newPhase == .background { recorder.phone.backgrounded() }
                 if newPhase == .active {
                     recorder.opened()
                     recorder.checkPermission()
