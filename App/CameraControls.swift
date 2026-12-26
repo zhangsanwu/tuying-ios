@@ -141,7 +141,7 @@ struct CaptureButtons: View {
             } else {
                 Text(camera.ready ? photo ? "单张拍摄" : "等待相机更新" : camera.bound == nil ? "连接相机后可遥控录像" : "已绑定相机").font(.title3.bold())
             }
-            Text(hint).font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.72)
+            Text(r.phone.enabled && !photo && camera.ready && !r.denied && !paused && !r.requesting ? "本机 · " + r.phone.status : hint).font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.72)
         }.frame(height:compact ? 92 : 116)
     }
 

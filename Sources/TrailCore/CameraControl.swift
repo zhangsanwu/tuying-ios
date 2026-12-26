@@ -36,6 +36,7 @@ struct CameraReadout: Equatable {
     let capacity: Int?
     let heat: Int
     let format: String
+    let frameRate: Int?
     var shooting: Bool { state == 3 }
     var idle: Bool { state == 1 || state == 5 }
     var warning: String? {
@@ -66,11 +67,13 @@ struct CameraReadout: Equatable {
         remaining = uint(23)
         capacity = uint(15)
         if mode == .photo {
+            frameRate = nil
             format = [4:"4:3",3:"16:9"][Int(b[2])] ?? "照片"
         } else {
             let size = [10:"1080p",16:"4K",45:"2.7K",66:"1080p 竖屏",67:"2.7K 竖屏",
                         95:"2.7K 4:3",103:"4K 4:3",109:"4K 竖屏"][Int(b[2])]
             let fps = [1:24,2:25,3:30,4:48,5:50,6:60,10:100,7:120,19:200,8:240][Int(b[3])]
+            frameRate = mode == .slow ? nil : fps
             let rate = mode == .slow ? (b[3] > 0 ? "\(b[3])×" : nil) : fps.map { "\($0) fps" }
             let text = [size,rate].compactMap { $0 }.joined(separator:" · ")
             format = text.isEmpty ? "—" : text

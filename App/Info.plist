@@ -28,6 +28,10 @@
             <dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>
         </dict>
     </dict>
+    <key>NSCameraUsageDescription</key><string>启用本机机位后，用前置或后置摄像头取景并联动录像，视频保存在本机。</string>
+    <key>NSMicrophoneUsageDescription</key><string>为开启录音的本机视频录制声音。关闭麦克风仍可拍摄。</string>
+    <key>UIFileSharingEnabled</key><true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key><true/>
     <key>NSBluetoothAlwaysUsageDescription</key><string>用于连接你的 Action 5 Pro，遥控拍摄和切换模式，开录后由手机自动记录行程。</string>
     <key>UIBackgroundModes</key><array><string>location</string><string>bluetooth-central</string></array>
     <key>UILaunchScreen</key><dict/>

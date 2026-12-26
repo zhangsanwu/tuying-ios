@@ -872,6 +872,7 @@ struct CameraPanel: View {
     @ObservedObject var camera: CameraLink
     @EnvironmentObject private var recorder: Recorder
     @Environment(\.dismiss) private var dismiss
+    @State private var phoneSheet = false
     @State private var selected: CameraSlot?
     @State private var result: String?
     @State private var warning = false
@@ -908,11 +909,12 @@ struct CameraPanel: View {
                             Spacer()
                             Text("长按记录页快门可单独控制")
                         }.font(.footnote).foregroundStyle(.secondary)
+                        PhoneRow(phone:recorder.phone,settings:$phoneSheet)
                         ForEach(recorder.cameras, id:\.slot) { link in
                             CameraRow(link:link, now:tick.date, open:{ selected = link.slot },
                                       shutter:{ perform($0, link:link) })
                         }
-                        Text("仅支持 Action 5 Pro。各机位分别确认录像，共用一条手机轨迹。断连的相机可能仍在录像，请检查机身。")
+                        Text("外接机位支持 Action 5 Pro。各机位分别确认录像，共用一条手机轨迹。断连的相机可能仍在录像，请检查机身。")
                             .font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
                     }
                 }
@@ -939,7 +941,7 @@ struct CameraPanel: View {
                 DevicePanel(camera:link)
             }
         }
-        .onAppear { if camera.bound == nil && recorder.boundCameras.isEmpty { selected = .a } }
+        .sheet(isPresented:$phoneSheet) { PhoneSettings(phone:recorder.phone) }
     }
 }
 
