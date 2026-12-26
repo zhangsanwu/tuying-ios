@@ -61,7 +61,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         for link in boundCameras { link.reconnectBound(self) }
     }
 
-    // A camera that was already filming on connection does not start sharing location.
     func physicalStart(_ event: CameraEvent) {
         if linked { cameraEvent(event); return }
         if active && !requesting {
@@ -77,17 +76,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         request()
     }
 
-    func prepareCameraGPS(_ source: CameraLink) {
-        guard source.preflight, source.canSwitch, source.fresh, !source.sessionOptOut,
-              !requesting, !blocked, UIApplication.shared.applicationState == .active else { return }
-        if active || standby != nil {
-            if !linked { cameraStatus = "已连接" }
-            source.shareGPS(true)
-        } else if trip == nil && !busy {
-            arm(source)
-        }
-    }
-
     func arm(_ source: CameraLink) {
         guard source.ready, !source.recording, !blocked, !requesting, trip == nil, standby == nil,
               UIApplication.shared.applicationState == .active else { return }
@@ -99,7 +87,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     func cameraUnavailable(_ source: CameraLink? = nil) {
         guard linked else { return }
         if let source {
-            if source.gpsSharing { source.shareGPS(false) }
             if trip != nil || cameras.contains(where:{ $0 !== source && $0.ready }) {
                 updateCameraStatus()
                 live.refresh(self)
@@ -107,7 +94,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             }
         }
         physicalTrigger = nil
-        for link in cameras where link.gpsSharing { link.shareGPS(false) }
         cameraStatus = nil
         if standby != nil {
             standby = nil
@@ -126,7 +112,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func cameraEvent(_ event: CameraEvent) {
         guard linked, !blocked, let storage,
-              let source = cameras.first(where:{ $0.slot == event.channel }) else { return }
+              cameras.contains(where:{ $0.slot == event.channel }) else { return }
         do {
             live.cameraIssue = nil
             switch event.kind {
@@ -141,9 +127,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                     if !draft.empty { namedTrips[pending.id] = draft }
                     draft = TripPlaces()
                     standby = nil
-                }
-                if active && !source.gpsSharing && !source.sessionOptOut && !session.started.contains(source.slot) {
-                    source.shareGPS(source.pushOnRecord)
                 }
             case .stop, .lost, .restored: break
             }
@@ -367,7 +350,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             priorBatteryMonitoring = nil
             UIDevice.current.isBatteryMonitoringEnabled = previous
         }
-        if linked { for link in cameras { link.suspendGPS() } }
         gps.stopUpdatingLocation()
         gps.allowsBackgroundLocationUpdates = false
         latest = nil
@@ -436,11 +418,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                 gps.showsBackgroundLocationIndicator = true
                 gps.allowsBackgroundLocationUpdates = true
                 gps.startUpdatingLocation()
-                for link in cameras where linked {
-                    if standby != nil && link.ready && link.preflight && !link.sessionOptOut {
-                        link.shareGPS(true)
-                    } else if link.gpsSharing { link.refreshGPS() }
-                }
                 recenter += 1
                 live.refresh(self, start: true)
                 if let event = physicalTrigger {
@@ -465,7 +442,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         session = CameraSession()
         physicalTrigger = nil
         standby = nil
-        for device in cameras where device.ready || device.connecting || device.gpsSharing { device.close() }
+        for device in cameras where device.ready || device.connecting { device.close() }
     }
 
     func runCamera(_ action: CameraCommand, on device: CameraLink? = nil) async -> String? {
@@ -633,7 +610,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { checkPermission() }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        if linked && (error as? CLError)?.code == .locationUnknown { for link in cameras where link.gpsSharing { link.refreshGPS() } }
         if standby != nil {
             if (error as? CLError)?.code != .locationUnknown {
                 cameraUnavailable()
@@ -660,7 +636,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard active || standby != nil, !requesting, !denied, let storage else { return }
+        guard active, !requesting, !denied, let storage else { return }
         let now = Date()
         do {
             for location in locations {
@@ -670,12 +646,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
                               altitude: location.verticalAccuracy >= 0 ? location.altitude : nil,
                               speed: location.speed >= 0 ? location.speed : nil,
                               course: location.course >= 0 ? location.course : nil)
-                for link in cameras where linked && link.gpsSharing {
-                    link.observe(raw, verticalAccuracy: location.verticalAccuracy,
-                                   speedAccuracy: location.speedAccuracy, now: now)
-                }
-                // Warm-up fixes and repeated BLE packets never enter the journal.
-                guard active else { continue }
                 guard let p = recordable(raw, speedAccuracy: location.speedAccuracy, now: now) else {
                     if walking, let p = trip?.displayFix(raw, received: now, previous: latest) {
                         latest = p

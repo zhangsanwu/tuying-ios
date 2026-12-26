@@ -67,7 +67,7 @@ final class TrailTests: XCTestCase {
 
     func testMultiCameraBindingsAndModelGate() {
         XCTAssertEqual(CameraSlot.a.key("bound"), "osmo.bound")
-        for field in ["bound","auto","preflight","push","name"] {
+        for field in ["bound","auto","name"] {
             XCTAssertEqual(Set(CameraSlot.allCases.map { $0.key(field) }).count, 4)
         }
         XCTAssertEqual(CameraModel.supported([0x44,0xff,0,0]), .action5Pro)
@@ -250,109 +250,15 @@ final class TrailTests: XCTestCase {
         Fix(lat: 0, lon: lon, date: t.addingTimeInterval(offset), accuracy: 5, altitude: height, speed: 10)
     }
 
-    func testGPSWireFormatAndChinaRollover() throws {
-        var feed = CameraGPS()
-        feed.start(at: t)
-        let p = Fix(lat: 2.5, lon: -1.25, date: t, accuracy: 5,
-                    altitude: -4.5, speed: 10, course: 0)
-        feed.offer(p, verticalAccuracy: 1.25, speedAccuracy: 0.25, now: t)
-        // Synthetic vector computed independently, including the two CRCs.
-        let expected = Data([
-            170, 66, 0, 0, 0, 0, 0, 0, 3, 0, 210, 221, 0, 23, 203, 179, 52, 1, 136, 239,
-            0, 0, 224, 67, 65, 255, 64, 120, 125, 1, 108, 238, 255, 255, 0, 0, 122, 68,
-            0, 0, 0, 0, 0, 0, 0, 0, 226, 4, 0, 0, 136, 19, 0, 0, 25, 0, 0, 0, 0, 0, 0, 0,
-            128, 151, 65, 25
-        ])
-        XCTAssertEqual(feed.packet(at: t, sequence: 3), expected)
-        var decoder = OsmoDecoder()
-        let frame = try XCTUnwrap(decoder.feed(expected).first)
-        XCTAssertEqual(frame.command, 0x17)
-        XCTAssertEqual(frame.body.count, 48)
-        XCTAssertEqual(frame.type, 0)
-        let probe = try XCTUnwrap(feed.packet(at:t,sequence:4,requestReply:true))
-        let request = try XCTUnwrap(decoder.feed(probe).first)
-        XCTAssertEqual(request.type, 1)
-        XCTAssertEqual(request.body, frame.body)
-    }
-
-    func testGPSReceiptsRequireFreshMatchingCameraReplies() {
-        var receipts = GPSReceipts()
-        func reply(_ sequence: UInt16, _ code: UInt8 = 0) -> OsmoFrame {
-            OsmoFrame(group:0,command:0x17,type:32,sequence:sequence,body:[code])
-        }
-        XCTAssertTrue(receipts.shouldRequest(at:t))
-        receipts.sent(10, at:t, requestedReply:true)
-        XCTAssertFalse(receipts.shouldRequest(at:t.addingTimeInterval(1)))
-        XCTAssertTrue(receipts.shouldRequest(at:t.addingTimeInterval(2)))
-        XCTAssertNil(receipts.receive(reply(9), at:t))
-        XCTAssertFalse(receipts.confirmed(at:t))
-        XCTAssertEqual(receipts.receive(reply(10),at:t),0)
-        XCTAssertNil(receipts.receive(reply(10,1),at:t))
-        XCTAssertTrue(receipts.confirmed(at:t))
-        XCTAssertFalse(receipts.confirmed(at:t.addingTimeInterval(5)))
-        receipts.sent(11,at:t,requestedReply:false)
-        XCTAssertNil(receipts.receive(reply(11),at:t.addingTimeInterval(4)))
-        receipts.sent(12,at:t,requestedReply:false)
-        XCTAssertEqual(receipts.receive(reply(12,4),at:t),4)
-        XCTAssertEqual(receipts.count,1)
-        XCTAssertFalse(receipts.confirmed(at:t))
-        receipts = GPSReceipts()
-        XCTAssertNil(receipts.receive(reply(12),at:t))
-    }
-
-    func testGPSPreflightRequiresConsentForCurrentCamera() {
-        XCTAssertFalse(CameraGPS.preflight(enabled: true, bound: nil, consent: nil))
-        XCTAssertFalse(CameraGPS.preflight(enabled: true, bound: "A", consent: nil))
-        XCTAssertFalse(CameraGPS.preflight(enabled: true, bound: "B", consent: "A"))
-        XCTAssertFalse(CameraGPS.preflight(enabled: false, bound: "A", consent: "A"))
-        XCTAssertTrue(CameraGPS.preflight(enabled: true, bound: "A", consent: "A"))
-    }
-
-    func testGPSFreshnessPauseAndReconnection() throws {
-        var feed = CameraGPS()
-        let p = fix(0,0)
-        feed.offer(p, verticalAccuracy: -1, speedAccuracy: -1, now: t)
-        XCTAssertNil(feed.packet(at:t, sequence:0))
-        feed.start(at:t)
-        let poor = Fix(lat:0,lon:0,date:t,accuracy:45)
-        feed.offer(poor, verticalAccuracy:0, speedAccuracy:0, now:t)
-        XCTAssertNil(feed.packet(at:t, sequence:0))
-        feed.offer(p, verticalAccuracy: -1, speedAccuracy: -1, now: t)
-        let first = try XCTUnwrap(feed.packet(at:t, sequence:1))
-        XCTAssertEqual(Array(first[46..<50]),[255,255,255,255])
-        XCTAssertEqual(Array(first[54..<58]),[255,255,255,255])
-        XCTAssertEqual(Array(first[58..<62]),[0,0,0,0])
-        feed.offer(fix(1,1), verticalAccuracy:1, speedAccuracy:1, now:t.addingTimeInterval(1))
-        XCTAssertEqual(first, feed.packet(at:t.addingTimeInterval(1),sequence:1))
-        XCTAssertNil(feed.packet(at:t.addingTimeInterval(2.5),sequence:2))
-        feed.stop()
-        XCTAssertNil(feed.packet(at:t,sequence:3))
-        let resumed = t.addingTimeInterval(2)
-        feed.start(at:resumed)
-        feed.offer(p, verticalAccuracy:1, speedAccuracy:1, now:resumed)
-        XCTAssertNil(feed.packet(at:resumed,sequence:4))
-        var moving = fix(2,0)
-        moving.course = 90
-        feed.offer(moving, verticalAccuracy:1, speedAccuracy:1, now:resumed)
-        let east = try XCTUnwrap(feed.packet(at:resumed,sequence:5))
-        XCTAssertEqual(Array(east[38..<42]),[0,0,122,68])
-    }
-
-    func testRepeatedTransmissionsPreserveGPX() throws {
-        var feed = CameraGPS()
-        feed.start(at:t)
+    func testPhoneTrackKeepsSamplesAcrossCameraEvents() throws {
         var trip = Trip(id: UUID())
         trip.apply(.begin(t))
+        trip.apply(.camera(CameraEvent(kind:.start,date:t)))
         for i in 0...2 {
             let p = fix(Double(i),Double(i)*0.0001,4)
             trip.apply(.sample(p))
-            feed.offer(p,verticalAccuracy:2,speedAccuracy:1,now:p.date)
-            for tick in 0..<10 {
-                let instant = p.date.addingTimeInterval(Double(tick)/10)
-                XCTAssertNotNil(feed.packet(at:instant,sequence:UInt16(tick)))
-            }
         }
-        feed.stop()
+        trip.apply(.camera(CameraEvent(kind:.stop,date:t.addingTimeInterval(2))))
         trip.apply(.sample(fix(3,0.0003)))
         let xml = String(decoding:try GPX.encode(trip)[0],as:UTF8.self)
         XCTAssertEqual(xml.components(separatedBy:"<trkpt ").count-1,4)

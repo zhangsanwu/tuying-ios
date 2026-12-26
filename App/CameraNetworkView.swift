@@ -106,7 +106,7 @@ struct CameraNetworkView: View {
                 }
             }
             Text("让相机加入家里的无线网络").font(.title3.bold())
-            Text("准备连接时会暂时断开此机位的遥控，再自动重连进行配网。期间暂停遥控与 GPS 推送，结束后尝试恢复遥控。请保持相机空闲。")
+            Text("准备连接时会暂时断开此机位的遥控，再自动重连进行配网。配网结束后尝试恢复遥控。请保持相机空闲。")
             Text("仅在可信环境使用。相机联网后，局域网内其他设备可能访问相机素材。").font(.footnote).foregroundStyle(.orange)
             TimelineView(.periodic(from:.now,by:1)) { _ in
                 let reason = camera.networkBlocker

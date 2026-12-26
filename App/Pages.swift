@@ -530,8 +530,6 @@ struct SettingsPage: View {
                     group("相机与语音") {
                         Toggle(isOn:$camera.autoConnect) { row("antenna.radiowaves.left.and.right","A 机位自动连接") }
                         Divider()
-                        Toggle(isOn:$camera.pushOnRecord) { row("location","A 机位开录后推送 GPS") }
-                        Divider()
                         Button { info = .voice } label:{ row("waveform","Siri 语音控制","查看口令") }
                     }
                     group("地图与记录") {
@@ -620,7 +618,7 @@ struct SettingsPage: View {
                     }
                 } else {
                     Text("授权后在记录页单次定位，仅显示地图。记录行程或联动待命会持续定位，锁屏后仍有耗电。")
-                    Text("推送 GPS 后原片可能包含位置。锁屏显示起终点时，他人可能看到地名。")
+                    Text("锁屏显示起终点时，他人可能看到地名。")
                     Text("轨迹默认保存在本机。同步会发送完整 GPX 至所选服务器。地点联想也会使用此地址。卸载前请导出需要保留的行程。")
                 }
                 Button("完成") { info = nil }.buttonStyle(ActionStyle())

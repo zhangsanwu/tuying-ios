@@ -29,8 +29,6 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         bound = defaults.string(forKey:slot.key("bound"))
         nickname = defaults.string(forKey:slot.key("name")) ?? ""
         autoConnect = defaults.object(forKey:slot.key("auto")) as? Bool ?? true
-        pushOnRecord = defaults.object(forKey:slot.key("push")) as? Bool ?? true
-        consent = defaults.string(forKey:slot.key("preflight"))
         super.init()
     }
     private weak var owner: Recorder?
@@ -39,35 +37,6 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published private(set) var connecting = false
     @Published var autoConnect: Bool {
         didSet { UserDefaults.standard.set(autoConnect,forKey:slot.key("auto")) }
-    }
-    @Published var pushOnRecord: Bool {
-        didSet {
-            UserDefaults.standard.set(pushOnRecord,forKey:slot.key("push"))
-            if !pushOnRecord && consent != nil && consent == bound { setPreflight(false) }
-            if owner?.linked == true && (owner?.trip != nil || !pushOnRecord) { toggleSessionGPS(pushOnRecord) }
-        }
-    }
-    @Published private var consent: String?
-    var preflight: Bool { CameraGPS.preflight(enabled:pushOnRecord, bound:bound, consent:consent) }
-    private(set) var sessionOptOut = false
-
-    func setPreflight(_ enabled: Bool) {
-        consent = enabled && pushOnRecord ? bound : nil
-        UserDefaults.standard.set(consent, forKey:slot.key("preflight"))
-        if preflight {
-            sessionOptOut = false
-            if owner?.standby != nil || (owner?.linked == true && owner?.active == true) { shareGPS(true) }
-            else { owner?.prepareCameraGPS(self) }
-        } else if owner?.standby != nil {
-            owner?.cameraUnavailable(self)
-        } else if owner?.active == true && owner?.session.started.contains(slot) == false && gpsSharing {
-            shareGPS(false)
-        }
-    }
-
-    func toggleSessionGPS(_ enabled: Bool) {
-        sessionOptOut = !enabled
-        shareGPS(enabled)
     }
 
     private var autoTarget: UUID?
@@ -138,104 +107,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var lost = false
     @Published private(set) var scanning = false
     private var seq: UInt16 = 1
-    // Sharing is opt-in for the current connection, including automatic reconnects.
-    @Published private(set) var gpsSharing = false
-    @Published private(set) var gpsStatus = ""
-    @Published private(set) var gpsCount = 0
-    @Published private(set) var gpsReplies = 0
-    @Published private(set) var gpsConfirmed = false
-    @Published private(set) var gpsError: UInt8?
-    private var receipts = GPSReceipts()
-    private var stream = CameraGPS()
-    private var sending: Task<Void,Never>?
-    private var submitted = 0
     private var pendingWrites = 0
-    private var lastDisplay = Date.distantPast
-
-    func shareGPS(_ enabled: Bool) {
-        gpsSharing = enabled
-        gpsError = nil
-        refreshGPS()
-    }
-
-    func suspendGPS() {
-        sending?.cancel()
-        sending = nil
-        stream.stop()
-        receipts = GPSReceipts()
-        gpsConfirmed = false
-        gpsCount = submitted
-        if gpsSharing { gpsStatus = "定位已暂停" }
-    }
-
-    func refreshGPS() {
-        suspendGPS()
-        guard gpsSharing else { gpsStatus = ""; return }
-        guard ready, verified else { gpsStatus = "等待相机重连"; return }
-        guard let owner, owner.linked else { gpsStatus = "待命后开始推送"; return }
-        guard !owner.requesting, !owner.denied, owner.active || owner.standby != nil else {
-            gpsStatus = "定位未开启或已暂停"
-            return
-        }
-        if let code = gpsError { gpsStatus = "相机拒绝 GPS · 返回码 \(code)"; return }
-        submitted = 0
-        gpsCount = 0
-        gpsReplies = 0
-        stream.start(at: Date())
-        gpsStatus = "等待有效定位"
-        sending = Task { [weak self] in
-            while !Task.isCancelled {
-                self?.pushGPS()
-                // Never replay missed ticks after the phone resumes.
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            }
-        }
-    }
-
-    func observe(_ fix: Fix, verticalAccuracy: Double, speedAccuracy: Double, now: Date) {
-        guard sending != nil else { return }
-        stream.offer(fix, verticalAccuracy: verticalAccuracy, speedAccuracy: speedAccuracy, now: now)
-    }
-
-    private func pushGPS() {
-        guard !networkPhase.active else { return }
-        guard gpsSharing, ready, verified, let peer, let writer, peer.state == .connected,
-              let owner, owner.linked, !owner.denied, !owner.requesting,
-              owner.standby != nil || owner.active else { return }
-        let now = Date()
-        var status = ""
-        var confirmed = false
-        defer {
-            if gpsStatus != status || now.timeIntervalSince(lastDisplay) >= 1 {
-                lastDisplay = now
-                gpsStatus = status
-                gpsCount = submitted
-                gpsConfirmed = confirmed
-                gpsReplies = receipts.count
-            }
-        }
-        let ask = receipts.shouldRequest(at: now)
-        guard let packet = stream.packet(at: now, sequence: seq &+ 1, requestReply: ask) else {
-            status = "等待新定位 · 精度需在 30 米内"
-            return
-        }
-        let mode: CBCharacteristicWriteType = writer.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
-        guard packet.count <= peer.maximumWriteValueLength(for: mode) else {
-            status = "蓝牙单包长度不足，GPX 记录不受影响"
-            return
-        }
-        guard mode == .withoutResponse ? peer.canSendWriteWithoutResponse : pendingWrites == 0 else {
-            status = "蓝牙繁忙，跳过本次推送"
-            return
-        }
-        seq &+= 1
-        if mode == .withResponse { pendingWrites += 1 }
-        peer.writeValue(packet, for: writer, type: mode)
-        receipts.sent(seq, at: now, requestedReply: ask)
-        submitted += 1
-        confirmed = receipts.confirmed(at: now)
-        status = confirmed ? "GPS 已获相机应答" : "GPS 已提交 · 未确认"
-    }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         guard peripheral === peer else { return }
@@ -253,10 +125,6 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if error != nil && networkPhase.active {
             networkInterrupted("蓝牙写入失败，请检查相机模式后重试。")
             return
-        }
-        if error != nil && gpsSharing && ready && gpsError == nil {
-            gpsConfirmed = false
-            gpsStatus = "蓝牙写入失败，正在重试"
         }
     }
 
@@ -493,13 +361,6 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 receipt = frame.body.first
                 continue
             }
-            if verified, frame.group == 0, frame.command == 0x17, frame.reply {
-                if gpsSharing, let code = receipts.receive(frame, at: Date()), code != 0 {
-                    gpsError = code
-                    refreshGPS()
-                }
-                continue
-            }
             guard verified, frame.group == 29, frame.command == 2, !frame.reply, frame.body.count>=7 else { continue }
             guard let value = CameraReadout(frame.body) else { continue }
             timeout(12)
@@ -512,13 +373,9 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 bound = peripheral.identifier.uuidString
                 UserDefaults.standard.set(bound, forKey:slot.key("bound"))
                 ready = true
-                let firstConnection = !lost
                 if lost { owner?.cameraEvent(CameraEvent(kind:.restored,date:Date(),slot:slot)) }
                 lost = false
                 status = "Action 5 Pro 已连接"
-                gpsError = nil
-                refreshGPS()
-                if firstConnection && value.idle { owner?.prepareCameraGPS(self) }
             }
             let event = detector.update(frame.body,now:now)
             if detector.recording && value.shooting && value.mode != .photo {
@@ -581,7 +438,6 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         writer = nil
         decoder = OsmoDecoder()
         pendingWrites = 0
-        refreshGPS()
         detector.disconnected()
         guard owner?.linked == true else { close("已断开，请重新连接"); return }
         connecting = true
@@ -627,9 +483,6 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         detector = RecordingDetector()
         decoder = OsmoDecoder()
         pendingWrites = 0
-        submitted = 0
-        sessionOptOut = false
-        shareGPS(false)
         status = text
         owner?.cameraUnavailable(self)
     }
@@ -659,7 +512,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard let owner, verified, ready, let peer, peer.state == .connected,
               peer.identifier.uuidString == bound else { return "请先连接已绑定的 Action 5 Pro" }
         if owner.trip != nil { return "请先结束手机行程" }
-        if owner.standby != nil || gpsSharing { return "请先在机位详情底部退出待命" }
+        if owner.standby != nil { return "请先在机位详情底部退出待命" }
         if owner.requesting || owner.busy || owner.blocked || pending != nil { return "请先完成当前操作" }
         if owner.filming || owner.uncertain || reading?.shooting == true { return "请先确认所有机位已停录" }
         if !currentStatus { return "正在等待相机更新状态" }
@@ -871,10 +724,8 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
 
     func forget() {
-        setPreflight(false)
         bound = nil
         nickname = ""
-        sessionOptOut = false
         UserDefaults.standard.removeObject(forKey:slot.key("bound"))
         close("已取消本机绑定")
     }
@@ -1003,25 +854,7 @@ struct DevicePanel: View {
             }.padding(14).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:15))
         }.buttonStyle(.plain)
         Toggle("打开 App 自动连接",isOn:$camera.autoConnect)
-        Toggle("开录后自动推送 GPS",isOn:$camera.pushOnRecord)
-        if camera.pushOnRecord {
-            Toggle("连接后提前推送 GPS",isOn:Binding(get:{ camera.preflight },set:{ camera.setPreflight($0) }))
-            Text("仅对这台相机生效。连接空闲相机后自动待命，持续定位并向相机共享位置，增加耗电。等 GPS 已提交再开录，开录前不创建行程。")
-                .font(.footnote).foregroundStyle(.secondary)
-        }
-        if recorder.linked {
-            Toggle("本次推送 GPS",isOn:Binding(get:{ camera.gpsSharing },set:{ camera.toggleSessionGPS($0) }))
-            if camera.gpsSharing {
-                Label(camera.gpsStatus, systemImage: camera.gpsError != nil ? "exclamationmark.triangle.fill" :
-                      camera.gpsConfirmed ? "checkmark.circle.fill" : "clock.fill")
-                    .foregroundStyle(camera.gpsError != nil ? Color.red : camera.gpsConfirmed ? Color.green : Color.orange)
-                Text("本轮蓝牙提交 \(camera.gpsCount) 次 · 相机成功应答 \(camera.gpsReplies) 次").font(.footnote)
-                Text(camera.gpsError != nil ? "已停止推送。可关闭再开启本次推送重试，手机仍独立记录。" :
-                     "相机可不回包。应答只确认收到数据，是否写入请在途影素材详情检查原片。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-        }
-        Text("推送后原片可能包含位置。停录后行程仍在记录时继续推送，暂停行程即停止。锁屏前待命会持续定位，增加耗电。")
+        Text("行程轨迹由手机记录。锁屏前进入待命会持续定位，增加耗电。")
             .font(.footnote).foregroundStyle(.secondary)
         Button("返回记录页") { recorder.tab = 0; dismiss() }.buttonStyle(ActionStyle())
         if recorder.standby != nil {
@@ -1137,9 +970,6 @@ private struct CameraRow: View {
                     if link.bound != nil {
                         Text(detail).font(.subheadline.monospacedDigit())
                             .foregroundStyle(!link.fresh ? Color.orange : link.recording ? Color.red : Color.lime)
-                        if link.gpsSharing {
-                            Text(link.gpsStatus).font(.caption).foregroundStyle(.secondary)
-                        }
                     }
                 }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(r.busy)
