@@ -405,3 +405,51 @@ enum CameraReachability: Equatable {
         }
     }
 }
+
+struct HomeNetworkLogin: Codable, Equatable, Sendable {
+    let name: String
+    let password: String
+
+    var valid: Bool { CameraNetwork.validation(name, password) == nil }
+}
+
+// Only the foreground form owns secrets. The camera session, diagnostics and
+// reachability request never need access to the remembered item.
+struct HomeNetworkForm {
+    private(set) var saved: HomeNetworkLogin?
+    private var pending: HomeNetworkLogin?
+    var name = "" {
+        didSet {
+            if !name.utf8.elementsEqual(oldValue.utf8) { password = "" }
+        }
+    }
+    var password = ""
+    var remember = false
+
+    mutating func open(_ login: HomeNetworkLogin?) {
+        self = HomeNetworkForm()
+        if let login, login.valid { saved = login }
+    }
+
+    mutating func edit() {
+        let previous = saved?.name ?? ""
+        self = HomeNetworkForm()
+        name = previous
+    }
+
+    mutating func submit() -> HomeNetworkLogin? {
+        let login = saved ?? HomeNetworkLogin(name:name, password:password)
+        guard login.valid else { return nil }
+        let shouldSave = saved == nil && remember
+        self = HomeNetworkForm()
+        if shouldSave { pending = login }
+        return login
+    }
+
+    mutating func transition(to phase: CameraNetwork.Phase) -> HomeNetworkLogin? {
+        if phase == .joining { return nil }
+        let login = phase == .accepted ? pending : nil
+        self = HomeNetworkForm()
+        return login
+    }
+}

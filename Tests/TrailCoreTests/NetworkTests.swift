@@ -366,3 +366,62 @@ final class NetworkTests: XCTestCase {
         XCTAssertEqual(CameraReachability.decode(Data(),status:200,nonce:"test"),.unavailable)
     }
 }
+
+extension NetworkTests {
+    func testRememberOnlyAfterPositiveJoinReply() throws {
+        var flow = try ready()
+        var form = HomeNetworkForm()
+        form.name = "测试 5G"
+        form.password = " test-only "
+        form.remember = true
+        let login = try XCTUnwrap(form.submit())
+        XCTAssertTrue(form.password.isEmpty)
+        let request = try XCTUnwrap(flow.join(name:login.name,password:login.password,at:2))
+        XCTAssertNil(form.transition(to:flow.phase))
+        _ = flow.receive(reply(request,[0,0]),at:3)
+        XCTAssertEqual(form.transition(to:flow.phase),login)
+        XCTAssertNil(form.transition(to:.accepted))
+        let data = try JSONEncoder().encode(login)
+        form.open(try JSONDecoder().decode(HomeNetworkLogin.self,from:data))
+        XCTAssertEqual(form.saved,login)
+        XCTAssertEqual(form.submit(),login)
+        XCTAssertNil(form.transition(to:.accepted))
+    }
+
+    func testForgetSwitchAndTemporaryNetwork() throws {
+        var form = HomeNetworkForm()
+        let old = HomeNetworkLogin(name:"Demo",password:"test-only")
+        form.open(old)
+        form.edit()
+        XCTAssertNil(form.saved)
+        XCTAssertEqual(form.name,old.name)
+        XCTAssertTrue(form.password.isEmpty)
+        form.password = "test-only"
+        form.name = "Guest"
+        XCTAssertTrue(form.password.isEmpty)
+        XCTAssertNil(form.submit())
+        form.password = "guest-only"
+        XCTAssertFalse(form.remember)
+        XCTAssertEqual(form.submit()?.name,"Guest")
+        XCTAssertNil(form.transition(to:.accepted))
+        form.open(old)
+        form.open(nil)
+        XCTAssertNil(form.submit())
+        form.open(HomeNetworkLogin(name:"Demo",password:"short"))
+        XCTAssertNil(form.saved)
+    }
+
+    func testFailedOrCancelledJoinNeverSaves() throws {
+        for phase in [CameraNetwork.Phase.leaving,.finished("timeout"),.idle,.credentials] {
+            var form = HomeNetworkForm()
+            form.name = "Demo"
+            form.password = "test-only"
+            form.remember = true
+            XCTAssertNotNil(form.submit())
+            XCTAssertNil(form.transition(to:.joining))
+            XCTAssertNil(form.transition(to:phase))
+            XCTAssertNil(form.transition(to:.accepted))
+            XCTAssertTrue(form.password.isEmpty)
+        }
+    }
+}

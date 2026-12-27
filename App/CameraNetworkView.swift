@@ -1,13 +1,18 @@
 import SwiftUI
 import UIKit
 import CryptoKit
+import Security
 
 struct CameraNetworkView: View {
     @ObservedObject var camera: CameraLink
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
-    @State private var name = ""
-    @State private var password = ""
+    @State private var form = HomeNetworkForm()
+    @State private var loadingNetwork = true
+    @State private var savedName: String?
+    @State private var confirmingForget = false
+    @State private var storageNote: String?
+    @State private var forgetting = false
     @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
     @State private var verify = true
     @State private var oldIdleSetting: Bool?
@@ -61,6 +66,9 @@ struct CameraNetworkView: View {
                     }
                 }
                 stage
+                if let storageNote {
+                    Text(storageNote).font(.footnote).foregroundStyle(.secondary)
+                }
                 if phase.active && phase != .leaving {
                     Button(phase == .accepted ? "断开家庭 Wi-Fi，恢复录像模式" : "取消配网") {
                         clearFields()
@@ -74,9 +82,40 @@ struct CameraNetworkView: View {
         .background(Color.ink)
         .presentationDetents([.large])
         .interactiveDismissDisabled(phase.active)
+        .task(id:phase) {
+            let step = phase
+            guard step == .credentials || !step.active else { return }
+            do {
+                let login = try await HomeNetworkKeychain.shared.load()
+                guard !Task.isCancelled, phase == step, scene != .background else { return }
+                savedName = login?.name
+                if step == .credentials { form.open(login) }
+            } catch {
+                guard !Task.isCancelled, phase == step else { return }
+                storageNote = "暂时无法读取钥匙串，可手动输入网络。"
+            }
+            if step == .credentials {
+                loadingNetwork = false
+                if form.saved == nil { focus = .name }
+            }
+        }
+        .confirmationDialog("忘记本机保存的家庭 Wi-Fi？",isPresented:$confirmingForget,titleVisibility:.visible) {
+            Button("忘记网络",role:.destructive) { forgetNetwork() }
+            Button("取消",role:.cancel) {}
+        } message: {
+            Text("所有机位将不再复用这组名称和密码。")
+        }
         .onChange(of:phase) { _, next in
-            if next == .credentials { focus = .name }
-            if next != .credentials { clearFields() }
+            focus = nil
+            loadingNetwork = true
+            confirmingForget = false
+            if let login = form.transition(to:next) {
+                Task {
+                    let saved = await HomeNetworkKeychain.shared.store(login)
+                    if saved { savedName = login.name }
+                    storageNote = saved ? "已在本机记住此网络，下次配网可直接使用。" : "相机已回执，但未能保存网络。下次请重新输入。"
+                }
+            }
             if next.active { keepScreenAwake() }
             else { restoreIdleTimer() }
         }
@@ -108,41 +147,31 @@ struct CameraNetworkView: View {
             Text("让相机加入家里的无线网络").font(.title3.bold())
             Text("准备连接时会暂时断开此机位的遥控，再自动重连进行配网。配网结束后尝试恢复遥控。请保持相机空闲。")
             Text("仅在可信环境使用。相机联网后，局域网内其他设备可能访问相机素材。").font(.footnote).foregroundStyle(.orange)
+            if let savedName {
+                HStack {
+                    Label(savedName,systemImage:"lock.fill").lineLimit(1)
+                    Spacer()
+                    forgetButton
+                }.font(.subheadline)
+            }
             TimelineView(.periodic(from:.now,by:1)) { _ in
                 let reason = camera.networkBlocker
                 VStack(alignment:.leading,spacing:12) {
                     if let reason {
                         Label(reason,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.orange)
                     }
-                    Button("准备连接") { camera.beginNetwork() }.buttonStyle(ActionStyle()).disabled(reason != nil).opacity(reason == nil ? 1 : 0.5)
+                    Button("准备连接") {
+                        storageNote = nil
+                        camera.beginNetwork()
+                    }.buttonStyle(ActionStyle()).disabled(reason != nil || forgetting).opacity(reason == nil ? 1 : 0.5)
                 }
             }
         case .credentials:
-            Text("输入家庭 Wi-Fi").font(.title3.bold())
-            VStack(spacing:12) {
-                TextField("网络名称（SSID）",text:$name)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .focused($focus,equals:.name).submitLabel(.next).onSubmit { focus = .password }
-                Divider()
-                SecureField("Wi-Fi 密码",text:$password)
-                    .textContentType(.password).focused($focus,equals:.password).submitLabel(.done)
-                    .onSubmit { focus = nil }
-            }.padding().background(Color.tile,in:RoundedRectangle(cornerRadius:16))
-            let issue = CameraNetwork.validation(name,password)
-            if let issue, !name.isEmpty && !password.isEmpty {
-                Text(issue).font(.footnote).foregroundStyle(.orange)
+            if loadingNetwork {
+                ProgressView("正在读取本机网络…")
+            } else {
+                networkFields
             }
-            Text("网络名称和密码通过蓝牙发给这台相机。途影不保存或上传密码。无法保证蓝牙链路加密，请仅在可信环境使用。")
-                .font(.footnote).foregroundStyle(.secondary)
-            Toggle("连接后检测相机 IP",isOn:$verify).tint(Color.lime)
-            if verify {
-                Text("将临时设备校验值发给 \(server)，核对相机与途影的连接。不会提交网络名称、密码或原始硬件地址。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            Button("发送给 \(camera.slot.rawValue) 机位并连接") {
-                camera.joinNetwork(name:name,password:password)
-                clearFields()
-            }.buttonStyle(ActionStyle()).disabled(issue != nil).opacity(issue == nil ? 1 : 0.5)
         case .accepted:
             if verify {
                 CameraCheckPanel(camera:camera,server:server)
@@ -171,10 +200,80 @@ struct CameraNetworkView: View {
         }
     }
 
+    @ViewBuilder private var networkFields: some View {
+        let issue = form.saved == nil ? CameraNetwork.validation(form.name,form.password) : nil
+        if let login = form.saved {
+            Text("使用已记住的网络").font(.title3.bold())
+            VStack(alignment:.leading,spacing:14) {
+                Label(login.name,systemImage:"wifi").font(.headline)
+                Label("密码已保存在本机钥匙串",systemImage:"lock.fill")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Divider()
+                HStack {
+                    Button("更换网络或密码") {
+                        form.edit()
+                        focus = .password
+                    }.foregroundStyle(Color.lime).disabled(forgetting)
+                    Spacer()
+                    forgetButton
+                }.font(.subheadline)
+            }.padding().background(Color.tile,in:RoundedRectangle(cornerRadius:16))
+        } else {
+            Text("输入家庭 Wi-Fi").font(.title3.bold())
+            VStack(spacing:12) {
+                TextField("网络名称（SSID）",text:$form.name)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($focus,equals:.name).submitLabel(.next).onSubmit { focus = .password }
+                Divider()
+                SecureField("Wi-Fi 密码",text:$form.password)
+                    .textContentType(.password).focused($focus,equals:.password).submitLabel(.done)
+                    .onSubmit { focus = nil }
+            }.padding().background(Color.tile,in:RoundedRectangle(cornerRadius:16))
+            if let issue, !form.name.isEmpty && !form.password.isEmpty {
+                Text(issue).font(.footnote).foregroundStyle(.orange)
+            }
+            Toggle("记住此网络",isOn:$form.remember).tint(Color.lime)
+            Text(savedName == nil ? "开启后，收到相机回执才保存到本机钥匙串，所有机位可复用。" :
+                 "开启后，收到相机回执才替换已记住的网络。关闭则仅本次使用。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Text("名称和密码仅通过蓝牙发给所选相机，不上传服务器。蓝牙链路不保证加密，请仅在可信环境使用。")
+            .font(.footnote).foregroundStyle(.secondary)
+        Toggle("连接后检测相机 IP",isOn:$verify).tint(Color.lime)
+        if verify {
+            Text("将临时设备校验值发给 \(server)，核对相机与途影的连接。不会提交网络名称、密码或原始硬件地址。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Button("发送给 \(camera.slot.rawValue) 机位并连接") {
+            guard phase == .credentials, !forgetting, let login = form.submit() else { return }
+            focus = nil
+            camera.joinNetwork(name:login.name,password:login.password)
+        }.buttonStyle(ActionStyle()).disabled(issue != nil || forgetting).opacity(issue == nil ? 1 : 0.5)
+    }
+
+    private var forgetButton: some View {
+        Button("忘记网络",role:.destructive) { confirmingForget = true }.disabled(forgetting)
+    }
+
+    private func forgetNetwork() {
+        forgetting = true
+        Task {
+            let removed = await HomeNetworkKeychain.shared.forget()
+            forgetting = false
+            if removed {
+                savedName = nil
+                clearFields()
+                if phase == .credentials { focus = .name }
+                storageNote = "已忘记本机保存的网络。"
+            } else {
+                storageNote = "未能删除已保存的网络，请重试。"
+            }
+        }
+    }
+
     private func clearFields() {
         focus = nil
-        name = ""
-        password = ""
+        form = HomeNetworkForm()
     }
 
     private func keepScreenAwake() {
@@ -386,4 +485,46 @@ private enum CameraNetworkClient {
         } catch let error as URLError { return .offline(error.errorCode) }
         catch { return .unavailable }
     }
+}
+
+private actor HomeNetworkKeychain {
+    static let shared = HomeNetworkKeychain()
+
+    private var query: [String:Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "Tuying") + ".camera-wifi",
+         kSecAttrAccount as String: "home",
+         kSecAttrSynchronizable as String: false]
+    }
+
+    func load() throws -> HomeNetworkLogin? {
+        var request = query
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data,
+              let login = try? JSONDecoder().decode(HomeNetworkLogin.self,from:data),
+              login.valid else { throw Failure.unavailable }
+        return login
+    }
+
+    func store(_ login: HomeNetworkLogin) -> Bool {
+        guard login.valid, let data = try? JSONEncoder().encode(login) else { return false }
+        let fields: [String:Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: data
+        ]
+        let status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        return SecItemAdd(query.merging(fields) { _, new in new } as CFDictionary, nil) == errSecSuccess
+    }
+
+    func forget() -> Bool {
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+    }
+
+    private enum Failure: Error { case unavailable }
 }
