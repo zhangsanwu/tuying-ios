@@ -29,6 +29,22 @@ enum CaptureMode: UInt8, CaseIterable {
 
 struct CameraReadout: Equatable {
     let mode: CaptureMode?
+    // 1D02 byte 27 is separate from the capture mode. Zero means normal,
+    // while short and unrecognised replies cannot confirm any preset.
+    let preset: Int?
+    let awake: Bool
+    var presetLabel: String {
+        guard let preset else { return "未返回编号" }
+        return preset == 0 ? "通用" : "C\(preset)"
+    }
+    var modeLabel: String {
+        let label = mode?.name ?? "未知模式"
+        return (preset ?? 0) > 0 ? "\(presetLabel) · \(label)" : label
+    }
+    var qsPosition: Int? {
+        guard let preset, let mode, awake, state == 1, heat < 2 else { return nil }
+        return preset * 256 + Int(mode.rawValue)
+    }
     let state: UInt8
     let elapsed: Int
     let battery: Int?
@@ -58,6 +74,8 @@ struct CameraReadout: Equatable {
             let n = (0..<4).reduce(0) { $0 | (Int(b[i+$1]) << (8*$1)) }
             return n == 0xffffffff ? nil : n
         }
+        preset = b.count > 27 && b[27] <= 5 ? Int(b[27]) : nil
+        awake = b.count > 29 && b[28] == 0
         mode = CaptureMode(rawValue:b[0])
         state = b[1]
         elapsed = Int(b[5]) | (Int(b[6]) << 8)
@@ -74,6 +92,83 @@ struct CameraReadout: Equatable {
             let rate = mode == .slow ? (b[3] > 0 ? "\(b[3])×" : nil) : fps.map { "\($0) fps" }
             let text = [size,rate].compactMap { $0 }.joined(separator:" · ")
             format = text.isEmpty ? "—" : text
+        }
+    }
+}
+
+// QS is relative. Only a settled status after this particular key press
+// may authorize another press. An acknowledgment alone is never success.
+struct PresetCycle {
+    enum Decision: Equatable {
+        case waiting, advance, reached, stopped(String)
+    }
+    static let limit = 12
+    let target: Int?
+    private var visited: Set<Int>
+    private var position: Int
+    private var candidate: Int?
+    private var firstSeen: TimeInterval = 0
+    private var sequence: UInt16?
+    private(set) var steps = 0
+    private(set) var decision: Decision
+
+    init?(_ reading: CameraReadout, target: Int?) {
+        guard let current = reading.qsPosition else { return nil }
+        if let target, !(1...5).contains(target) { return nil }
+        self.target = target
+        position = current
+        visited = [current]
+        decision = target == reading.preset ? .reached : .advance
+    }
+
+    mutating func press(sequence: UInt16) -> OsmoFrame? {
+        guard decision == .advance, steps < Self.limit else { return nil }
+        steps += 1
+        candidate = nil
+        self.sequence = sequence
+        decision = .waiting
+        // 0011: QS, key event, single short press (UInt16 little endian).
+        return OsmoFrame(group:0,command:0x11,type:2,sequence:sequence,body:[2,1,0,0])
+    }
+
+    mutating func receive(_ frame: OsmoFrame, now: TimeInterval) {
+        if case .stopped = decision { return }
+        if frame.reply {
+            if frame.group == 0, frame.command == 0x11, frame.sequence == sequence,
+               let code = frame.body.first, code != 0 {
+                decision = .stopped("相机拒绝 QS 短按（\(code)）")
+            }
+            return
+        }
+        guard frame.group == 29, frame.command == 2 else { return }
+        let b = frame.body
+        guard b.count >= 30, b[1] == 1, b[28] == 0 else {
+            decision = .stopped("相机已离开空闲状态或回包不完整")
+            return
+        }
+        if b[29] != 0 {
+            candidate = nil
+            decision = .waiting
+            return
+        }
+        guard let value = CameraReadout(b), let next = value.qsPosition else {
+            decision = .stopped("相机未返回有效预设或当前模式不可切换")
+            return
+        }
+        guard decision == .waiting else {
+            if next != position { decision = .stopped("机身模式已改变，请重新选择") }
+            return
+        }
+        if next == position { candidate = nil; return }
+        if candidate != next { candidate = next; firstSeen = now; return }
+        guard now - firstSeen >= 0.25 else { return }
+        position = next
+        if target == nil || target == value.preset {
+            decision = .reached
+        } else if !visited.insert(next).inserted || steps >= Self.limit {
+            decision = .stopped("未找到目标预设，请检查机身 QS 快切列表")
+        } else {
+            decision = .advance
         }
     }
 }

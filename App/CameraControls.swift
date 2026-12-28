@@ -46,7 +46,7 @@ struct CameraHeader: View {
                     Button { modeSlot = camera.slot } label: {
                         HStack(spacing:5) {
                             Image(systemName:mode?.icon ?? "video")
-                            Text(camera.slot.rawValue + " · " + (mode?.name ?? "切换模式"))
+                            Text(camera.slot.rawValue + " · " + (camera.reading?.modeLabel ?? "切换模式"))
                             if camera.canSwitch { Image(systemName:"chevron.down").font(.caption.bold()) }
                         }.padding(.horizontal,14).frame(height:31)
                             .foregroundStyle(.black).background(Color.lime,in:Capsule()).frame(height:36)
@@ -239,10 +239,79 @@ struct ModePicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
 
+    @Environment(\.scenePhase) private var phase
+    @State private var presetTask: Task<Void,Never>?
+    @State private var targetName = ""
+    @State private var confirmation: String?
+
+    private func selectPreset(_ target: Int?) {
+        guard presetTask == nil else { return }
+        targetName = target.map { "C\($0)" } ?? "下一项"
+        confirmation = nil
+        error = nil
+        presetTask = Task { @MainActor in
+            error = await r.selectPreset(target,on:camera)
+            if error == nil, let label = camera.reading?.modeLabel {
+                confirmation = "机身已确认 · " + label
+            }
+            presetTask = nil
+        }
+    }
+
+    private var presets: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("机身预设").font(.headline)
+                Text("实验").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(camera.fresh ? camera.reading?.presetLabel ?? "等待状态" : "等待状态")
+                    .foregroundStyle(Color.lime)
+            }
+            HStack(spacing:7) {
+                ForEach(1...5,id:\.self) { n in
+                    let selected = camera.fresh && camera.reading?.preset == n
+                    Button { selectPreset(n) } label: {
+                        Text("C\(n)").font(.headline)
+                            .frame(maxWidth:.infinity,minHeight:46)
+                            .foregroundStyle(selected ? Color.black : Color.white)
+                            .background(selected ? Color.lime : Color.white.opacity(0.09),
+                                        in:RoundedRectangle(cornerRadius:12))
+                    }.disabled(selected)
+                }
+            }.disabled(!usable)
+            if presetTask != nil {
+                HStack {
+                    ProgressView()
+                    Text("切换到\(targetName) · QS 第 \(max(1,camera.presetStep)) 次").font(.subheadline)
+                    Spacer()
+                    Button("停止切换") { presetTask?.cancel() }.foregroundStyle(.orange)
+                }.frame(minHeight:44)
+            } else {
+                HStack {
+                    Button("QS 单步") { selectPreset(nil) }
+                        .foregroundStyle(Color.lime).frame(minHeight:44).disabled(!usable)
+                    Spacer()
+                    if let confirmation { Text(confirmation).font(.footnote) }
+                }
+            }
+            Text("请先在机身保存预设并加入 QS 快切列表。仅切换当前机位，途中可能经过其他模式。停止后保留最后到达的模式。")
+                .font(.footnote).foregroundStyle(.secondary)
+            if camera.reading?.qsPosition == nil {
+                Text("请保持相机亮屏、空闲并关闭预录。未收到有效预设编号时无法切换。")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private var usable: Bool {
+        camera.fresh && camera.canSwitch && camera.reading?.qsPosition != nil && !r.busy && presetTask == nil
+    }
+
     private func choice(_ mode: CaptureMode) -> some View {
         let selected = camera.reading?.mode == mode
         return Button {
             guard !selected else { return }
+            confirmation = nil
             Task { error = await r.runCamera(.mode(mode),on:camera) }
         } label: {
             VStack(spacing:9) {
@@ -269,12 +338,14 @@ struct ModePicker: View {
                 }
                 Label(camera.ready ? camera.title : "相机已断开",systemImage:"circle.fill")
                     .font(.subheadline).foregroundStyle(camera.ready ? Color.lime : Color.orange)
+                presets
+                if let message = error { Text(message).font(.footnote).foregroundStyle(.orange) }
+                Divider()
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:3),spacing:10) {
                     ForEach(Array(CaptureMode.allCases.dropLast()),id:\.rawValue) { choice($0) }
                 }
                 choice(.follow)
                 if let pending = camera.pending { ProgressView(pending.label) }
-                if let error { Text(error).font(.footnote).foregroundStyle(.orange) }
                 if let value = camera.reading {
                     Divider()
                     LabeledContent("当前参数") { Label(value.format,systemImage:"lock") }
@@ -289,6 +360,9 @@ struct ModePicker: View {
                 Button("完成") { dismiss() }.buttonStyle(ActionStyle()).disabled(r.busy)
             }.padding(20)
         }.buttonStyle(.plain).background(Color.ink).presentationDragIndicator(.visible)
+        .onDisappear { presetTask?.cancel() }
+        .onChange(of:phase) { _, value in if value != .active { presetTask?.cancel() } }
+        .onChange(of:camera.reading?.modeLabel) { _, _ in confirmation = nil }
     }
 }
 

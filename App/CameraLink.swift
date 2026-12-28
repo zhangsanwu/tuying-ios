@@ -47,7 +47,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private(set) var session = UUID()
     private var currentStatus: Bool { ready && Date().timeIntervalSince(lastReading) < 3 }
     var fresh: Bool { !networkPhase.active && currentStatus }
-    var canSwitch: Bool { !networkPhase.active && ready && !recording && pending == nil && reading?.idle == true }
+    var canSwitch: Bool { cycle == nil && !networkPhase.active && ready && !recording && pending == nil && reading?.idle == true }
 
     func reconnectBound(_ recorder: Recorder, explicit: Bool = false) {
         guard autoConnect || explicit, !ready, peer == nil, !scanning,
@@ -58,8 +58,55 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         scan(recorder)
     }
 
+    @Published private(set) var presetStep = 0
+    private var cycle: PresetCycle?
+
+    func selectPreset(_ target: Int?) async -> String? {
+        guard canSwitch, fresh, verified, let peer, let writer, let reading,
+              let start = PresetCycle(reading,target:target) else {
+            return "请亮屏、停止拍摄和预录，等待相机返回预设编号"
+        }
+        let connection = session
+        let mode: CBCharacteristicWriteType = writer.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+        cycle = start
+        defer { cycle = nil; presetStep = 0 }
+        let began = ProcessInfo.processInfo.systemUptime
+        var sent = began
+        while let progress = cycle {
+            guard !Task.isCancelled, UIApplication.shared.applicationState == .active else {
+                return "已停止切换，请查看机身当前状态"
+            }
+            guard session == connection, verified, peer.state == .connected, ready, !networkPhase.active else {
+                return "连接已变化，已停止切换"
+            }
+            guard !recording else { return "已检测到拍摄，停止切换" }
+            let now = ProcessInfo.processInfo.systemUptime
+            switch progress.decision {
+            case .stopped(let reason): return reason
+            case .reached: return nil
+            case .waiting:
+                if now - sent >= 5 { return "未确认 QS 切换，已停止。请核对机身和快切列表" }
+            case .advance:
+                guard fresh, now - began < 30, pending == nil else { return "状态过期或切换超时，已停止" }
+                let next = seq &+ 1
+                guard let packet = cycle?.press(sequence:next)?.encode(),
+                      packet.count <= peer.maximumWriteValueLength(for:mode),
+                      (mode == .withoutResponse ? peer.canSendWriteWithoutResponse : pendingWrites == 0)
+                else { return "蓝牙繁忙，已停止切换" }
+                seq = next
+                sent = now
+                presetStep = progress.steps + 1
+                if mode == .withResponse { pendingWrites += 1 }
+                peer.writeValue(packet,for:writer,type:mode)
+            }
+            do { try await Task.sleep(for:.milliseconds(100)) }
+            catch { return "已停止切换，请查看机身当前状态" }
+        }
+        return "蓝牙写入失败，已停止切换"
+    }
+
     func issue(_ action: CameraCommand) async -> String? {
-        guard pending == nil else { return "相机正在处理上一条指令" }
+        guard cycle == nil, pending == nil else { return "相机正在处理上一条指令" }
         guard fresh, verified, let peer, let writer, peer.state == .connected, let reading else {
             return "尚未收到相机最新状态"
         }
@@ -122,6 +169,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }
         guard characteristic === writer else { return }
         pendingWrites = max(0, pendingWrites - 1)
+        if error != nil { cycle = nil }
         if error != nil && networkPhase.active {
             networkInterrupted("蓝牙写入失败，请检查相机模式后重试。")
             return
@@ -356,6 +404,7 @@ final class CameraLink: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 send(29,5,0,[3,20,0,0,0,0])
                 continue
             }
+            if verified { cycle?.receive(frame,now:ProcessInfo.processInfo.systemUptime) }
             if frame.reply, frame.group == 29, frame.sequence == waitingSequence,
                let pending, frame.command == pending.frame(identity:identity,sequence:frame.sequence).command {
                 receipt = frame.body.first
@@ -955,7 +1004,7 @@ private struct CameraRow: View {
         guard link.fresh else { return link.connecting ? "连接中" : link.ready ? "状态过期" : "未连接" }
         let battery = link.reading?.battery.map { " · \($0)%" } ?? ""
         if link.recording { return "录像中 " + MovieClock.text(link.movie.duration(at:now)) + battery }
-        return (link.reading?.mode?.name ?? "已连接") + battery
+        return (link.reading?.modeLabel ?? "已连接") + battery
     }
 
     var body: some View {

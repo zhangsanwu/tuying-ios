@@ -312,6 +312,89 @@ final class TrailTests: XCTestCase {
         XCTAssertTrue(CameraCommand.photo.allowed(photo,recording:false))
     }
 
+    private func presetStatus(_ number: UInt8, mode: UInt8 = 1, state: UInt8 = 1,
+                              preview: UInt8 = 0, power: UInt8 = 0) -> OsmoFrame {
+        var b = [UInt8](repeating:0,count:38)
+        b[0] = mode; b[1] = state; b[27] = number; b[28] = power; b[29] = preview
+        return OsmoFrame(group:29,command:2,type:0,sequence:10,body:b)
+    }
+
+    func testQSOnlyShortPressAndSettledFeedback() throws {
+        let initial = try XCTUnwrap(CameraReadout(presetStatus(1).body))
+        var cycle = try XCTUnwrap(PresetCycle(initial,target:3))
+        let packet = try XCTUnwrap(cycle.press(sequence:42))
+        XCTAssertEqual(packet.group,0)
+        XCTAssertEqual(packet.command,17)
+        XCTAssertEqual(packet.type,2)
+        XCTAssertEqual(packet.body,[2,1,0,0])
+        XCTAssertNil(cycle.press(sequence:43))
+        cycle.receive(OsmoFrame(group:0,command:17,type:32,sequence:42,body:[0]),now:0)
+        cycle.receive(presetStatus(1),now:0.1)
+        cycle.receive(presetStatus(3,preview:1),now:0.2)
+        cycle.receive(presetStatus(3),now:0.5)
+        cycle.receive(presetStatus(2),now:1)
+        cycle.receive(presetStatus(2),now:1.01)
+        XCTAssertEqual(cycle.decision,.waiting)
+        cycle.receive(presetStatus(2),now:1.5)
+        XCTAssertEqual(cycle.decision,.advance)
+        XCTAssertNotNil(cycle.press(sequence:43))
+        cycle.receive(OsmoFrame(group:0,command:17,type:32,sequence:42,body:[1]),now:1.8)
+        cycle.receive(presetStatus(3),now:2)
+        cycle.receive(presetStatus(3),now:2.5)
+        XCTAssertEqual(cycle.decision,.reached)
+        XCTAssertNil(cycle.press(sequence:44))
+        XCTAssertEqual(cycle.steps,2)
+    }
+
+    func testAllPresetNumbersAndSingleStep() throws {
+        let initial = try XCTUnwrap(CameraReadout(presetStatus(0).body))
+        XCTAssertEqual(initial.presetLabel,"通用")
+        for n in 1...5 {
+            let frame = presetStatus(UInt8(n))
+            let current = try XCTUnwrap(CameraReadout(frame.body))
+            XCTAssertEqual(current.preset,n)
+            var same = try XCTUnwrap(PresetCycle(current,target:n))
+            XCTAssertEqual(same.decision,.reached)
+            XCTAssertNil(same.press(sequence:8))
+            for target in [n,nil] as [Int?] {
+                var cycle = try XCTUnwrap(PresetCycle(initial,target:target))
+                XCTAssertNotNil(cycle.press(sequence:7))
+                cycle.receive(frame,now:1)
+                cycle.receive(frame,now:1.5)
+                XCTAssertEqual(cycle.decision,.reached)
+            }
+        }
+        XCTAssertNil(PresetCycle(initial,target:6))
+        XCTAssertNil(PresetCycle(initial,target:0))
+        XCTAssertNil(CameraReadout([1,1,0,0,0,0,0])?.preset)
+    }
+
+    func testQSStopsForMissingPresetRefusalOrBusyDevice() throws {
+        let initial = try XCTUnwrap(CameraReadout(presetStatus(0).body))
+        let invalid = [presetStatus(255),presetStatus(1,state:3),presetStatus(1,state:5),
+                       presetStatus(1,power:3),presetStatus(1,mode:26)]
+        for frame in invalid {
+            let reading = try XCTUnwrap(CameraReadout(frame.body))
+            XCTAssertNil(PresetCycle(reading,target:1))
+        }
+        let refusal = OsmoFrame(group:0,command:17,type:32,sequence:3,body:[2])
+        for frame in invalid + [refusal] {
+            var cycle = try XCTUnwrap(PresetCycle(initial,target:5))
+            XCTAssertNotNil(cycle.press(sequence:3))
+            cycle.receive(frame,now:1)
+            guard case .stopped = cycle.decision else { return XCTFail("Must stop") }
+            XCTAssertNil(cycle.press(sequence:4))
+        }
+        var cycle = try XCTUnwrap(PresetCycle(initial,target:5))
+        for frame in [presetStatus(0,mode:40),presetStatus(2),presetStatus(0)] {
+            XCTAssertNotNil(cycle.press(sequence:9))
+            cycle.receive(frame,now:1)
+            cycle.receive(frame,now:1.5)
+        }
+        guard case .stopped = cycle.decision else { return XCTFail("Must stop on loop") }
+        XCTAssertNil(cycle.press(sequence:10))
+    }
+
     func testModeChangesOnlyWhileIdle() throws {
         for mode in CaptureMode.allCases {
             let cmd = CameraCommand.mode(mode)

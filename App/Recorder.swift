@@ -445,6 +445,13 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         for device in cameras where device.ready || device.connecting { device.close() }
     }
 
+    func selectPreset(_ target: Int?, on device: CameraLink) async -> String? {
+        guard !busy, !blocked, !requesting else { return "请先完成当前操作" }
+        busy = true
+        defer { busy = false }
+        return await device.selectPreset(target)
+    }
+
     func runCamera(_ action: CameraCommand, on device: CameraLink? = nil) async -> String? {
         await command(action, targets:[device ?? camera])
     }
