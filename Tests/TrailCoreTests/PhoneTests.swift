@@ -1,0 +1,54 @@
+import XCTest
+@testable import TrailCore
+
+final class PhoneTests:XCTestCase {
+    func testPresets() throws {
+        let p = PhoneProfile()
+        XCTAssertFalse(p.mic)
+        XCTAssertTrue(p.hevc)
+        XCTAssertEqual(p.lens,"后置主摄")
+        XCTAssertEqual(p.zoom,1)
+        XCTAssertLessThan(PhoneProfile.preset(.night).bias,0)
+        XCTAssertEqual(p.height,2160)
+        XCTAssertEqual(p.rate(60),30)
+        XCTAssertEqual(PhoneProfile.preset(.film).fps,24)
+        XCTAssertEqual(PhoneProfile.preset(.trip).height,1080)
+        for scene in PhoneProfile.Scene.allCases {
+            var profile = PhoneProfile.preset(scene)
+            profile.ultra = true
+            XCTAssertEqual(profile.lens,"后置超广角")
+            profile.follow = true
+            XCTAssertEqual(profile.rate(25),25)
+            XCTAssertEqual(profile.rate(120),profile.fps)
+            XCTAssertEqual(try JSONDecoder().decode(PhoneProfile.self,from:JSONEncoder().encode(profile)),profile)
+        }
+    }
+    func testStandaloneDoesNotFollowCameraEvents() {
+        var link = PhoneLink()
+        link.solo()
+        XCTAssertFalse(link.confirmed())
+        XCTAssertFalse(link.linked)
+        link.prepare(enabled:true,together:true,hasStarter:true)
+        XCTAssertTrue(link.confirmed())
+        XCTAssertTrue(link.linked)
+        XCTAssertFalse(link.confirmed())
+        XCTAssertTrue(link.linked)
+        link.cancel()
+        XCTAssertFalse(link.linked)
+    }
+    func testLinkOnlyForRequestedGroupAndOnlyOnce() {
+        for enabled in [true,false] {
+            for together in [true,false] {
+                for ready in [true,false] {
+                    var link = PhoneLink()
+                    link.prepare(enabled:enabled,together:together,hasStarter:ready)
+                    XCTAssertEqual(link.confirmed(), enabled && together && ready)
+                    XCTAssertFalse(link.confirmed())
+                    link.prepare(enabled:true,together:true,hasStarter:true)
+                    link.cancel()
+                    XCTAssertFalse(link.confirmed())
+                }
+            }
+        }
+    }
+}

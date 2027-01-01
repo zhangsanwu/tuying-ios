@@ -20,7 +20,7 @@ struct CameraHeader: View {
                             BluetoothMark().stroke(.white.opacity(0.85),style:StrokeStyle(lineWidth:1.7,lineCap:.round,lineJoin:.round))
                                 .frame(width:14,height:22).frame(width:38,height:38)
                                 .background(.white.opacity(0.08),in:Circle())
-                            Text(camera.bound == nil ? "连接大疆相机" : camera.title).font(.subheadline.bold())
+                            Text(camera.bound == nil ? "iPhone 与大疆" : camera.title).font(.subheadline.bold())
                             Image(systemName:"chevron.right").font(.caption)
                         }
                         Spacer(minLength:0)
@@ -114,6 +114,7 @@ struct CaptureButtons: View {
     private var needsResume: Bool { (r.denied || paused) && plan.action == .start }
 
     private var state: String {
+        if r.phone.recording && !camera.fresh && !plan.multiple { return "iPhone 后置录像中" }
         if plan.multiple {
             let slots = plan.devices.map { $0.slot.rawValue }.joined(separator:" ")
             return "\(slots)  ·  \(plan.recordingCount)/\(plan.devices.count) 台录像中"
@@ -135,13 +136,20 @@ struct CaptureButtons: View {
                 Text(state).font(.subheadline.bold())
             }.padding(.horizontal,16).frame(height:31).background(.white.opacity(0.12),in:RoundedRectangle(cornerRadius:10))
             if stopped { Text(camera.slot.rawValue + " · 上段录像").font(.caption).foregroundStyle(.secondary) }
-            if known && !photo {
+            if let started = r.phone.started, !known {
+                Text(started,style:.timer).monospacedDigit().foregroundStyle(Color.red)
+                    .font(.title.bold()).multilineTextAlignment(.center)
+            } else if known && !photo {
                 Text(MovieClock.text(camera.movie.duration(at:now)))
                     .font(.system(size:compact ? 37 : 46,weight:.heavy,design:.rounded)).monospacedDigit()
             } else {
                 Text(camera.ready ? photo ? "单张拍摄" : "等待相机更新" : camera.bound == nil ? "连接相机后可遥控录像" : "已绑定相机").font(.title3.bold())
             }
-            Text(hint).font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.72)
+            if r.phone.recording {
+                Button("停止 iPhone 录像",role:.destructive) { r.phone.stop() }.font(.footnote.bold())
+            } else {
+                Text(r.phone.enabled && !photo && camera.ready && !r.denied && !paused && !r.requesting ? "本机 · " + r.phone.status : hint).font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.72)
+            }
         }.frame(height:compact ? 92 : 116)
     }
 
