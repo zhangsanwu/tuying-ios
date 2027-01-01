@@ -103,7 +103,8 @@ private struct FullScreenFinder:View {
                         Circle().fill(.red).frame(width:9,height:9)
                         Text(started,style:.timer).monospacedDigit().fixedSize()
                     } else {
-                        Text(phone.profile.resolution + "  ·  " + String(phone.profile.rate(fps)) + " fps")
+                        Text(phone.profile.resolution + "  ·  " + String(phone.profile.rate(fps)) + " fps" + (phone.profile.hdr ? "  HDR" : ""))
+                            .lineLimit(1).minimumScaleFactor(0.75)
                     }
                 }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
                     .padding(.horizontal,14).padding(.vertical,7)
@@ -251,6 +252,7 @@ struct PhoneSettings:View {
                 next.scene = scene
                 next.ultra = p.ultra
                 next.mic = p.mic
+                next.hdr = p.hdr
                 phone.profile = next
             })) {
                 ForEach(PhoneProfile.Scene.allCases,id:\.self) { Text($0.rawValue).tag($0) }
@@ -293,10 +295,15 @@ struct PhoneSettings:View {
             Picker("防抖",selection:setting(\.stabilization)) {
                 ForEach(PhoneProfile.Stabilizer.allCases,id:\.self) { Text($0.rawValue).tag($0) }
             }
+            let hdrAvailable = RoadVideoFormat.supportsHDR(p,fps:p.rate(recorder.liveCamera.reading?.frameRate))
+            Toggle("HDR 录像",isOn:$phone.profile.hdr)
+                .disabled(!p.hdr && !hdrAvailable)
+            Text(hdrAvailable ? (p.hdr ? "10 位 HLG · HEVC。途影剪辑时自动转为 SDR，原片保留 HDR。" : "开启后使用 10 位 HEVC，保留更多亮部细节。") : "当前镜头、帧率或防抖组合不支持 HDR，请调整后再试。")
+                .font(.footnote).foregroundStyle(.secondary)
             Picker("编码",selection:setting(\.hevc)) {
                 Text("HEVC").tag(true)
                 Text("H.264").tag(false)
-            }
+            }.disabled(p.hdr)
             Toggle("麦克风",isOn:$phone.profile.mic)
         }
     }

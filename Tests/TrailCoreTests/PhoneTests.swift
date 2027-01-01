@@ -63,7 +63,7 @@ final class PhoneTests:XCTestCase {
         XCTAssertLessThan(PhoneProfile.preset(.night).bias,0)
         XCTAssertEqual(p.height,2160)
         XCTAssertEqual(p.rate(60),30)
-        XCTAssertEqual(PhoneProfile.preset(.night).bias,-0.7)
+        XCTAssertEqual(PhoneProfile.preset(.night).bias,-0.3)
         XCTAssertEqual(PhoneProfile.preset(.film).stabilization,.cinema)
         XCTAssertEqual(PhoneProfile.preset(.trip).stabilization,.off)
         for scene in PhoneProfile.Scene.allCases {
@@ -79,6 +79,26 @@ final class PhoneTests:XCTestCase {
             XCTAssertEqual(profile.rate(120),profile.fps)
             XCTAssertEqual(try JSONDecoder().decode(PhoneProfile.self,from:JSONEncoder().encode(profile)),profile)
         }
+    }
+    func testHDRRequiresHEVCAndPersists() throws {
+        var p = PhoneProfile.preset(.night)
+        XCTAssertFalse(p.hdr)
+        p.hevc = false
+        p.hdr = true
+        XCTAssertTrue(p.hevc)
+        XCTAssertTrue(p.description.contains("HDR"))
+        XCTAssertEqual(p.rate(nil),30)
+        XCTAssertEqual(p.height,2160)
+        XCTAssertEqual(try JSONDecoder().decode(PhoneProfile.self,from:JSONEncoder().encode(p)),p)
+    }
+    func testLegacyNightExposureMigration() throws {
+        var p = PhoneProfile.preset(.night)
+        p.bias = -0.7
+        let old = try JSONDecoder().decode(PhoneProfile.self,from:JSONEncoder().encode(p))
+        XCTAssertFalse(old.hdr)
+        XCTAssertEqual(old.updatedPreset.bias,-0.3)
+        p.scene = .custom
+        XCTAssertEqual(p.updatedPreset.bias,-0.7)
     }
     func testStandaloneDoesNotFollowCameraEvents() {
         var link = PhoneLink()

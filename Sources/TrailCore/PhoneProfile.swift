@@ -59,6 +59,20 @@ struct PhoneProfile: Codable, Equatable {
     var fps = 30
     var follow = false
     var hevc = true
+    // Missing on pre-1.17 profiles. Keep custom settings when reading them.
+    private var hdrEnabled: Bool?
+    var hdr: Bool {
+        get { hdrEnabled == true }
+        set {
+            hdrEnabled = newValue ? true : nil
+            if newValue { hevc = true }
+        }
+    }
+    var updatedPreset: Self {
+        var copy = self
+        if scene == .night && bias == -0.7 && !manualExposure { copy.bias = -0.3 }
+        return copy
+    }
     var mic = false
     var stabilization: Stabilizer = .standard
     var bias = 0.0
@@ -72,7 +86,7 @@ struct PhoneProfile: Codable, Equatable {
         var p = Self()
         p.scene = scene
         switch scene {
-        case .night: p.bias = -0.7
+        case .night: p.bias = -0.3
         case .trip: p.stabilization = .off
         case .film: p.stabilization = .cinema
         case .day, .custom: break
@@ -86,7 +100,7 @@ struct PhoneProfile: Codable, Equatable {
     }
     var lens:String { ultra ? "后置超广角" : "后置主摄" }
     var resolution:String { height == 2160 ? "4K" : "\(height)p" }
-    var description:String { "\(lens) · \(resolution) · \(follow ? "跟随大疆" : "\(fps) fps")" }
+    var description:String { "\(lens) · \(resolution) · \(follow ? "跟随大疆" : "\(fps) fps")" + (hdr ? " · HDR" : "") }
 }
 
 struct PhoneLink {

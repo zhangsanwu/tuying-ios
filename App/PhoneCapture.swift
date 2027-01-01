@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreVideo
 import SwiftUI
 import UIKit
 
@@ -8,6 +9,30 @@ private struct CameraFailure: LocalizedError {
 }
 
 // Blocking session startup, device configuration and shutdown stay off the main thread.
+enum RoadVideoFormat {
+    static func select(_ device:AVCaptureDevice, _ p:PhoneProfile, fps:Int) -> AVCaptureDevice.Format? {
+        let mode:AVCaptureVideoStabilizationMode = p.stabilization == .cinema ? .cinematic : p.stabilization == .standard ? .standard : .off
+        return device.formats.first { f in
+            let size = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            let pixel = CMFormatDescriptionGetMediaSubType(f.formatDescription)
+            let compatible = p.hdr
+                ? (pixel == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange && f.supportedColorSpaces.contains(.HLG_BT2020))
+                : (pixel == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || pixel == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+            return compatible && Int(size.height) == p.height && Int(size.width) == p.height*16/9
+                && f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= Double(fps) && $0.maxFrameRate >= Double(fps) }
+                && (mode == .off || f.isVideoStabilizationModeSupported(mode))
+        }
+    }
+
+    static func supportsHDR(_ profile:PhoneProfile, fps:Int) -> Bool {
+        var p = profile
+        p.hdr = true
+        let kind:AVCaptureDevice.DeviceType = p.ultra ? .builtInUltraWideCamera : .builtInWideAngleCamera
+        guard let device = AVCaptureDevice.default(kind,for:.video,position:.back) else { return false }
+        return select(device,p,fps:fps) != nil
+    }
+}
+
 private final class PhoneSession: NSObject, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
     let session = AVCaptureSession()
     let output = AVCaptureMovieFileOutput()
@@ -41,6 +66,7 @@ private final class PhoneSession: NSObject, AVCaptureFileOutputRecordingDelegate
     private func configure(_ p:PhoneProfile, fps:Int, preview:Bool) throws {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
+        session.automaticallyConfiguresCaptureDeviceForWideColor = false
         var inputs = [try AVCaptureDeviceInput(device:device)]
         if p.mic && !preview {
             guard let mic = AVCaptureDevice.default(for:.audio) else { throw CameraFailure("麦克风不可用") }
@@ -54,15 +80,17 @@ private final class PhoneSession: NSObject, AVCaptureFileOutputRecordingDelegate
         session.addOutput(output)
         session.sessionPreset = .inputPriority
         let mode:AVCaptureVideoStabilizationMode = p.stabilization == .cinema ? .cinematic : p.stabilization == .standard ? .standard : .off
-        guard let format = device.formats.first(where: { f in
-            let size = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-            return Int(size.height) == p.height && Int(size.width) == p.height*16/9
-                && f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= Double(fps) && $0.maxFrameRate >= Double(fps) }
-                && (mode == .off || f.isVideoStabilizationModeSupported(mode))
-        }) else { throw CameraFailure("\(p.resolution) / \(fps) fps 与当前镜头或防抖不兼容，请调整预设") }
+        guard let format = RoadVideoFormat.select(device,p,fps:fps) else {
+            throw CameraFailure(p.hdr ? "当前镜头、帧率或防抖不支持 10 位 HDR，请调整预设或关闭 HDR" : "\(p.resolution) / \(fps) fps 与当前镜头或防抖不兼容，请调整预设")
+        }
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = format
+        if p.hdr {
+            device.activeColorSpace = .HLG_BT2020
+        } else if format.supportedColorSpaces.contains(.sRGB) {
+            device.activeColorSpace = .sRGB
+        }
         let frame = CMTime(value:1,timescale:CMTimeScale(fps))
         device.activeVideoMinFrameDuration = frame
         device.activeVideoMaxFrameDuration = frame
@@ -94,7 +122,7 @@ private final class PhoneSession: NSObject, AVCaptureFileOutputRecordingDelegate
             c.automaticallyAdjustsVideoMirroring = false
             c.isVideoMirrored = false
         }
-        let codec:AVVideoCodecType = p.hevc ? .hevc : .h264
+        let codec:AVVideoCodecType = (p.hdr || p.hevc) ? .hevc : .h264
         guard output.availableVideoCodecTypes.contains(codec) else { throw CameraFailure("编码格式不受支持，请更换编码") }
         output.setOutputSettings([AVVideoCodecKey:codec],for:c)
         output.minFreeDiskSpaceLimit = 300_000_000
@@ -154,7 +182,7 @@ final class PhoneCapture: ObservableObject {
     @Published var enabled = UserDefaults.standard.bool(forKey:"phone.road.enabled") {
         didSet { UserDefaults.standard.set(enabled,forKey:"phone.road.enabled") }
     }
-    @Published var profile = (try? JSONDecoder().decode(PhoneProfile.self,from:UserDefaults.standard.data(forKey:"phone.road.profile") ?? Data())) ?? PhoneProfile() {
+    @Published var profile = (try? JSONDecoder().decode(PhoneProfile.self,from:UserDefaults.standard.data(forKey:"phone.road.profile") ?? Data()))?.updatedPreset ?? PhoneProfile() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(profile),forKey:"phone.road.profile") }
     }
     @Published var favorites = (try? JSONDecoder().decode([PhoneProfile].self,from:UserDefaults.standard.data(forKey:"phone.road.favorites") ?? Data())) ?? [] {
