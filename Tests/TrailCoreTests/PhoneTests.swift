@@ -2,6 +2,29 @@ import XCTest
 @testable import TrailCore
 
 final class PhoneTests:XCTestCase {
+    func testCompleteFinderKeepsToolbarInsideImageAndSafeArea() {
+        for (width, height, top, bottom) in [(393,852,59,34), (390,844,47,34),
+                                             (430,932,59,34), (375,667,20,0), (320,568,20,0)] {
+            let safe = CGSize(width:CGFloat(width),height:CGFloat(height - top - bottom))
+            let layout = PhoneFinderLayout(safeSize:safe,top:CGFloat(top),bottom:CGFloat(bottom),fill:false)
+            XCTAssertEqual(layout.preview.midY + CGFloat(top), CGFloat(height)/2, accuracy:0.001)
+            XCTAssertEqual(layout.preview.width / layout.preview.height, 9.0/16, accuracy:0.001)
+            XCTAssertGreaterThanOrEqual(layout.toolbarInset,12)
+            XCTAssertGreaterThanOrEqual(layout.toolbarInset - layout.preview.minY,11.99)
+            XCTAssertLessThan(layout.toolbarInset + 44, layout.preview.maxY)
+        }
+    }
+
+    func testSwitchingFinderToFillKeepsWholeScreenAndOriginalToolbar() {
+        let safe = CGSize(width:393,height:759)
+        let fit = PhoneFinderLayout(safeSize:safe,top:59,bottom:34,fill:false)
+        XCTAssertEqual(fit.preview.width,393)
+        XCTAssertEqual(fit.toolbarInset + 59,88.6667,accuracy:0.001)
+        let filled = PhoneFinderLayout(safeSize:safe,top:59,bottom:34,fill:true)
+        XCTAssertEqual(filled.preview,CGRect(x:0,y:-59,width:393,height:852))
+        XCTAssertEqual(filled.toolbarInset,0)
+    }
+
     func testClosingCameraMustReleaseBeforeNextOpen() {
         var slot = PhoneSessionSlot<NSObject>()
         for _ in 0..<20 {

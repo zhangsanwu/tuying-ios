@@ -37,12 +37,14 @@ private struct FullScreenFinder:View {
 
     private var session:AVCaptureSession? { phone.preview ?? phone.recordingPreview }
     var body:some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if let session {
-                GeometryReader { geo in
-                    let w = fill ? geo.size.width : min(geo.size.width,geo.size.height * 9 / 16)
-                    let h = fill ? geo.size.height : w * 16 / 9
+        GeometryReader { geo in
+            let layout = PhoneFinderLayout(safeSize:geo.size, top:geo.safeAreaInsets.top,
+                                           bottom:geo.safeAreaInsets.bottom, fill:fill)
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let session {
+                    let w = layout.preview.width
+                    let h = layout.preview.height
                     CameraPreview(session:session,fill:fill)
                         .frame(width:w,height:h).clipped()
                         .overlay {
@@ -59,68 +61,18 @@ private struct FullScreenFinder:View {
                                 }.stroke(.white.opacity(0.55),lineWidth:0.7)
                             }
                         }
-                        .frame(width:geo.size.width,height:geo.size.height)
-                }.ignoresSafeArea()
-            } else {
-                VStack(spacing:14) {
-                    if phone.working { ProgressView().tint(.white) }
-                    Text(phone.status).multilineTextAlignment(.center)
-                }.padding()
-            }
-            VStack {
-                HStack {
-                    Button { dismiss() } label: {
-                        Image(systemName:"chevron.down").font(.body.bold()).frame(width:44,height:44)
-                            .background(.black.opacity(0.56),in:Circle())
-                    }.accessibilityLabel(phone.recording ? "收起取景，继续录像" : "关闭预览")
-                    Spacer()
-                    HStack(spacing:7) {
-                        if let started = phone.started {
-                            Circle().fill(.red).frame(width:9,height:9)
-                            Text(started,style:.timer).monospacedDigit().fixedSize()
-                        } else {
-                            Text(phone.profile.resolution + "  ·  " + String(phone.profile.rate(fps)) + " fps")
-                        }
-                    }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
-                        .padding(.horizontal,14).padding(.vertical,7)
-                        .background(.black.opacity(0.56),in:Capsule())
-                    Spacer()
-                    Button { grid.toggle() } label: {
-                        Image(systemName:"grid").frame(width:44,height:44)
-                            .background(.black.opacity(0.56),in:Circle())
-                            .foregroundStyle(grid ? Color.lime : .white)
-                    }.accessibilityLabel(grid ? "关闭网格" : "显示网格")
-                }.font(.headline).padding(.horizontal,12)
-                Spacer()
-                HStack(spacing:12) {
-                    Text(phone.profile.lens)
-                    Rectangle().fill(.white.opacity(0.35)).frame(width:1,height:16)
-                    Button { fill.toggle() } label: {
-                        Label(fill ? "铺满" : "完整",systemImage:fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .frame(minHeight:44)
-                    }.accessibilityLabel(fill ? "切回完整画面" : "铺满屏幕，仅裁切预览")
-                }.font(.subheadline.weight(.medium)).padding(.horizontal,16)
-                    .background(.black.opacity(0.62),in:Capsule())
-                Button {
-                    if phone.recording { phone.stop() }
-                    else if phone.preview != nil { startSolo = true }
-                } label: {
-                    VStack(spacing:6) {
-                        ZStack {
-                            Circle().stroke(.white,lineWidth:4).frame(width:70,height:70)
-                            if phone.recording {
-                                RoundedRectangle(cornerRadius:5).fill(.red).frame(width:30,height:30)
-                            } else {
-                                Circle().fill(.red).frame(width:58,height:58)
-                            }
-                        }
-                        Text(phone.recording ? "停止本机录像" : "仅录本机").font(.caption.bold()).shadow(radius:3)
-                    }
+                        .position(x:layout.preview.midX,y:layout.preview.midY)
+                } else {
+                    VStack(spacing:14) {
+                        if phone.working { ProgressView().tint(.white) }
+                        Text(phone.status).multilineTextAlignment(.center)
+                    }.padding()
                 }
-                .disabled(phone.working || session == nil || (startSolo && !phone.recording))
-                .padding(.top,6).padding(.bottom,12)
+                controls
+                    .padding(.top,layout.toolbarInset)
+                    .background(LinearGradient(colors:[.black.opacity(0.65),.clear,.clear,.black.opacity(0.65)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
             }
-            .background(LinearGradient(colors:[.black.opacity(0.65),.clear,.clear,.black.opacity(0.65)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
+            .frame(width:geo.size.width,height:geo.size.height)
         }
         .buttonStyle(.plain).tint(.white)
         .foregroundStyle(.white).preferredColorScheme(.dark).interactiveDismissDisabled()
@@ -136,6 +88,62 @@ private struct FullScreenFinder:View {
             if was && !now { dismiss() }
         }
         .onDisappear { phone.closePreview() }
+    }
+
+    private var controls:some View {
+        VStack {
+            HStack {
+                Button { dismiss() } label: {
+                    Image(systemName:"chevron.down").font(.body.bold()).frame(width:44,height:44)
+                        .background(.black.opacity(0.56),in:Circle())
+                }.accessibilityLabel(phone.recording ? "收起取景，继续录像" : "关闭预览")
+                Spacer()
+                HStack(spacing:7) {
+                    if let started = phone.started {
+                        Circle().fill(.red).frame(width:9,height:9)
+                        Text(started,style:.timer).monospacedDigit().fixedSize()
+                    } else {
+                        Text(phone.profile.resolution + "  ·  " + String(phone.profile.rate(fps)) + " fps")
+                    }
+                }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                    .padding(.horizontal,14).padding(.vertical,7)
+                    .background(.black.opacity(0.56),in:Capsule())
+                Spacer()
+                Button { grid.toggle() } label: {
+                    Image(systemName:"grid").frame(width:44,height:44)
+                        .background(.black.opacity(0.56),in:Circle())
+                        .foregroundStyle(grid ? Color.lime : .white)
+                }.accessibilityLabel(grid ? "关闭网格" : "显示网格")
+            }.font(.headline).padding(.horizontal,12)
+            Spacer()
+            HStack(spacing:12) {
+                Text(phone.profile.lens)
+                Rectangle().fill(.white.opacity(0.35)).frame(width:1,height:16)
+                Button { fill.toggle() } label: {
+                    Label(fill ? "铺满" : "完整",systemImage:fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .frame(minHeight:44)
+                }.accessibilityLabel(fill ? "切回完整画面" : "铺满屏幕，仅裁切预览")
+            }.font(.subheadline.weight(.medium)).padding(.horizontal,16)
+                .background(.black.opacity(0.62),in:Capsule())
+            Button {
+                if phone.recording { phone.stop() }
+                else if phone.preview != nil { startSolo = true }
+            } label: {
+                VStack(spacing:6) {
+                    ZStack {
+                        Circle().stroke(.white,lineWidth:4).frame(width:70,height:70)
+                        if phone.recording {
+                            RoundedRectangle(cornerRadius:5).fill(.red).frame(width:30,height:30)
+                        } else {
+                            Circle().fill(.red).frame(width:58,height:58)
+                        }
+                    }
+                    Text(phone.recording ? "停止本机录像" : "仅录本机").font(.caption.bold()).shadow(radius:3)
+                }
+            }
+            .disabled(phone.working || session == nil || (startSolo && !phone.recording))
+            .padding(.top,6).padding(.bottom,12)
+        }
     }
 }
 

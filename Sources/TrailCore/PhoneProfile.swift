@@ -25,6 +25,22 @@ struct PhoneSessionSlot<Camera: AnyObject> {
     }
 }
 
+// Portrait coordinates relative to the safe area. The preview can extend into
+// both system insets, while controls must also stay inside the visible image.
+struct PhoneFinderLayout {
+    let preview: CGRect
+    let toolbarInset: CGFloat
+
+    init(safeSize: CGSize, top: CGFloat, bottom: CGFloat, fill: Bool) {
+        let height = safeSize.height + top + bottom
+        let w = fill ? safeSize.width : min(safeSize.width, height * 9 / 16)
+        let h = fill ? height : w * 16 / 9
+        preview = CGRect(x: (safeSize.width - w) / 2, y: (height - h) / 2 - top,
+                         width: w, height: h)
+        toolbarInset = fill ? 0 : max(0, preview.minY) + 12
+    }
+}
+
 struct PhoneProfile: Codable, Equatable {
     enum Scene: String, Codable, CaseIterable {
         case day = "日间道路", night = "夜间道路", film = "电影质感", trip = "长途记录", custom = "自定义"
