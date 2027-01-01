@@ -27,9 +27,9 @@ struct PhoneProfile: Codable, Equatable {
         var p = Self()
         p.scene = scene
         switch scene {
-        case .night: p.height = 1080; p.bias = -0.7
-        case .trip: p.height = 1080; p.stabilization = .off
-        case .film: p.fps = 24; p.stabilization = .cinema
+        case .night: p.bias = -0.7
+        case .trip: p.stabilization = .off
+        case .film: p.stabilization = .cinema
         case .day, .custom: break
         }
         return p

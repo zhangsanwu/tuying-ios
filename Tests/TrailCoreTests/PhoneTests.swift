@@ -11,10 +11,15 @@ final class PhoneTests:XCTestCase {
         XCTAssertLessThan(PhoneProfile.preset(.night).bias,0)
         XCTAssertEqual(p.height,2160)
         XCTAssertEqual(p.rate(60),30)
-        XCTAssertEqual(PhoneProfile.preset(.film).fps,24)
-        XCTAssertEqual(PhoneProfile.preset(.trip).height,1080)
+        XCTAssertEqual(PhoneProfile.preset(.night).bias,-0.7)
+        XCTAssertEqual(PhoneProfile.preset(.film).stabilization,.cinema)
+        XCTAssertEqual(PhoneProfile.preset(.trip).stabilization,.off)
         for scene in PhoneProfile.Scene.allCases {
             var profile = PhoneProfile.preset(scene)
+            XCTAssertEqual(profile.height,2160)
+            XCTAssertEqual(profile.fps,30)
+            XCTAssertFalse(profile.follow)
+            XCTAssertEqual(profile.rate(60),30)
             profile.ultra = true
             XCTAssertEqual(profile.lens,"后置超广角")
             profile.follow = true
