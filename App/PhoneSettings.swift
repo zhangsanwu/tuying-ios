@@ -7,9 +7,13 @@ private final class Viewfinder:UIView {
 }
 private struct CameraPreview:UIViewRepresentable {
     let session:AVCaptureSession
+    let fill:Bool
     func makeUIView(context:Context) -> Viewfinder {
-        let view = Viewfinder()
-        view.video.videoGravity = .resizeAspect
+        Viewfinder()
+    }
+    func updateUIView(_ view:Viewfinder,context:Context) {
+        view.video.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        guard view.video.session !== session else { return }
         view.video.session = session
         if let c = view.video.connection {
             if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }
@@ -18,10 +22,115 @@ private struct CameraPreview:UIViewRepresentable {
                 c.isVideoMirrored = false
             }
         }
-        return view
     }
-    func updateUIView(_ view:Viewfinder,context:Context) {}
     static func dismantleUIView(_ view:Viewfinder,coordinator:Void) { view.video.session = nil }
+}
+
+private struct FullScreenFinder:View {
+    @ObservedObject var phone:PhoneCapture
+    let fps:Int?
+    let startWithPreview:Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var fill = false
+    @State private var grid = false
+    @State private var startSolo = false
+
+    private var session:AVCaptureSession? { phone.preview ?? phone.recordingPreview }
+    var body:some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let session {
+                GeometryReader { geo in
+                    let w = fill ? geo.size.width : min(geo.size.width,geo.size.height * 9 / 16)
+                    let h = fill ? geo.size.height : w * 16 / 9
+                    CameraPreview(session:session,fill:fill)
+                        .frame(width:w,height:h).clipped()
+                        .overlay {
+                            if grid {
+                                Path { path in
+                                    for i in 1...2 {
+                                        let x = w * CGFloat(i) / 3
+                                        let y = h * CGFloat(i) / 3
+                                        path.move(to:CGPoint(x:x,y:0))
+                                        path.addLine(to:CGPoint(x:x,y:h))
+                                        path.move(to:CGPoint(x:0,y:y))
+                                        path.addLine(to:CGPoint(x:w,y:y))
+                                    }
+                                }.stroke(.white.opacity(0.55),lineWidth:0.7)
+                            }
+                        }
+                        .frame(width:geo.size.width,height:geo.size.height)
+                }.ignoresSafeArea()
+            } else {
+                VStack(spacing:14) {
+                    if phone.working { ProgressView().tint(.white) }
+                    Text(phone.status).multilineTextAlignment(.center)
+                }.padding()
+            }
+            VStack {
+                HStack {
+                    Button { dismiss() } label: {
+                        Image(systemName:"chevron.down").frame(width:46,height:46)
+                    }.accessibilityLabel(phone.recording ? "收起取景，继续录像" : "关闭预览")
+                    Spacer()
+                    if let started = phone.started {
+                        HStack {
+                            Circle().fill(.red).frame(width:9,height:9)
+                            Text(started,style:.timer).monospacedDigit().fixedSize()
+                        }
+                    } else {
+                        Text(phone.profile.resolution + " · " + String(phone.profile.rate(fps)) + " fps")
+                    }
+                    Spacer()
+                    Button { grid.toggle() } label: {
+                        Image(systemName:"grid").frame(width:46,height:46)
+                            .foregroundStyle(grid ? Color.lime : .white)
+                    }.accessibilityLabel(grid ? "关闭网格" : "显示网格")
+                }.font(.headline).padding(.horizontal,12)
+                Spacer()
+                HStack(spacing:18) {
+                    Text(phone.profile.lens)
+                    Button { fill.toggle() } label: {
+                        Label(fill ? "铺满" : "完整",systemImage:fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .frame(minHeight:44)
+                    }.accessibilityLabel(fill ? "切回完整画面" : "铺满屏幕，仅裁切预览")
+                }.font(.subheadline.bold()).padding(.horizontal,16)
+                    .background(.black.opacity(0.56),in:Capsule())
+                Button {
+                    if phone.recording { phone.stop() }
+                    else if phone.preview != nil { startSolo = true }
+                } label: {
+                    VStack(spacing:6) {
+                        ZStack {
+                            Circle().stroke(.white,lineWidth:4).frame(width:70,height:70)
+                            if phone.recording {
+                                RoundedRectangle(cornerRadius:5).fill(.red).frame(width:30,height:30)
+                            } else {
+                                Circle().fill(.red).frame(width:58,height:58)
+                            }
+                        }
+                        Text(phone.recording ? "停本机" : "仅录本机").font(.caption.bold())
+                    }
+                }
+                .disabled(phone.working || session == nil || (startSolo && !phone.recording))
+                .padding(.top,6).padding(.bottom,12)
+            }
+            .background(LinearGradient(colors:[.black.opacity(0.65),.clear,.clear,.black.opacity(0.65)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
+        }
+        .foregroundStyle(.white).preferredColorScheme(.dark).interactiveDismissDisabled()
+        .task(id:startSolo) {
+            if startSolo {
+                phone.closePreview()
+                try? await phone.prepare(fps:fps,mode:.solo)
+            } else if startWithPreview {
+                try? await phone.prepare(fps:fps,mode:.preview)
+            }
+        }
+        .onChange(of:phone.recording) { was,now in
+            if was && !now { dismiss() }
+        }
+        .onDisappear { phone.closePreview() }
+    }
 }
 
 struct PhoneRow:View {
@@ -56,6 +165,11 @@ struct PhoneSettings:View {
     @ObservedObject var phone:PhoneCapture
     @EnvironmentObject var recorder:Recorder
     @Environment(\.dismiss) private var dismiss
+    private enum FinderMode:String,Identifiable {
+        case preview, recording
+        var id:String { rawValue }
+    }
+    @State private var finder:FinderMode?
     private var locked:Bool { phone.locked || phone.preview != nil || recorder.busy || recorder.filming }
     private var p:PhoneProfile { phone.profile }
     private func setting<T>(_ key:WritableKeyPath<PhoneProfile,T>) -> Binding<T> {
@@ -71,12 +185,9 @@ struct PhoneSettings:View {
             Form {
                 Section {
                     Toggle("跟随大疆联录",isOn:$phone.enabled).disabled(locked)
-                    if let session = phone.preview {
-                        CameraPreview(session:session).frame(height:310).listRowBackground(Color.black)
-                        Button("关闭预览，调整参数") { phone.closePreview() }
-                    } else if phone.recording {
-                        if let live = phone.recordingPreview {
-                            CameraPreview(session:live).frame(height:310).listRowBackground(Color.black)
+                    if phone.recording {
+                        Button("全屏查看",systemImage:"viewfinder") {
+                            finder = .recording
                         }
                         Button("仅停止本机录像",role:.destructive) { phone.stop() }
                     } else {
@@ -84,7 +195,7 @@ struct PhoneSettings:View {
                             Task { try? await phone.prepare(fps:recorder.liveCamera.reading?.frameRate,mode:.solo) }
                         }.disabled(locked)
                         Button("取景预览",systemImage:"viewfinder") {
-                            Task { try? await phone.prepare(fps:recorder.liveCamera.reading?.frameRate,mode:.preview) }
+                            finder = .preview
                         }.disabled(locked)
                     }
                     HStack {
@@ -113,7 +224,9 @@ struct PhoneSettings:View {
                 }
             }.tint(.lime).navigationTitle("iPhone 车外机位").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() } }
-            .onDisappear { phone.closePreview() }
+            .fullScreenCover(item:$finder) { mode in
+                FullScreenFinder(phone:phone,fps:recorder.liveCamera.reading?.frameRate,startWithPreview:mode == .preview)
+            }
         }
     }
 

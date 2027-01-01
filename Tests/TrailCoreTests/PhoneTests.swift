@@ -2,6 +2,32 @@ import XCTest
 @testable import TrailCore
 
 final class PhoneTests:XCTestCase {
+    func testClosingCameraMustReleaseBeforeNextOpen() {
+        var slot = PhoneSessionSlot<NSObject>()
+        for _ in 0..<20 {
+            let camera = NSObject()
+            XCTAssertTrue(slot.open(camera))
+            XCTAssertTrue(slot.beginClose() === camera)
+            XCTAssertFalse(slot.open(NSObject()))
+            XCTAssertNil(slot.beginClose())
+            XCTAssertFalse(slot.finishClose(NSObject()))
+            XCTAssertTrue(slot.closing)
+            XCTAssertTrue(slot.finishClose(camera))
+            XCTAssertNil(slot.current)
+        }
+    }
+    func testLateCloseCannotReleaseAReopenedCamera() {
+        var slot = PhoneSessionSlot<NSObject>()
+        let first = NSObject(), second = NSObject()
+        XCTAssertTrue(slot.open(first))
+        XCTAssertFalse(slot.finishClose(first))
+        XCTAssertTrue(slot.beginClose() === first)
+        XCTAssertTrue(slot.finishClose(first))
+        XCTAssertTrue(slot.open(second))
+        XCTAssertFalse(slot.finishClose(first))
+        XCTAssertTrue(slot.current === second)
+        XCTAssertFalse(slot.closing)
+    }
     func testPresets() throws {
         let p = PhoneProfile()
         XCTAssertFalse(p.mic)

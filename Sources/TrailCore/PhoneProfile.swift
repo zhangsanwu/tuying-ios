@@ -1,5 +1,30 @@
 import Foundation
 
+// Keep ownership until the camera queue has actually finished stopRunning().
+struct PhoneSessionSlot<Camera: AnyObject> {
+    private(set) var current: Camera?
+    private(set) var closing = false
+
+    mutating func open(_ camera:Camera) -> Bool {
+        guard current == nil else { return false }
+        current = camera
+        return true
+    }
+
+    mutating func beginClose() -> Camera? {
+        guard let current, !closing else { return nil }
+        closing = true
+        return current
+    }
+
+    mutating func finishClose(_ camera:Camera) -> Bool {
+        guard closing, current === camera else { return false }
+        current = nil
+        closing = false
+        return true
+    }
+}
+
 struct PhoneProfile: Codable, Equatable {
     enum Scene: String, Codable, CaseIterable {
         case day = "日间道路", night = "夜间道路", film = "电影质感", trip = "长途记录", custom = "自定义"

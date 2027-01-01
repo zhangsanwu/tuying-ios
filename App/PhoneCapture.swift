@@ -115,7 +115,18 @@ private final class PhoneSession: NSObject, AVCaptureFileOutputRecordingDelegate
     }
 
     func stop() { queue.async { [self] in if output.isRecording { output.stopRecording() } } }
-    func close() { queue.async { [self] in if session.isRunning { session.stopRunning() } } }
+    func close() async {
+        await withCheckedContinuation { (done:CheckedContinuation<Void,Never>) in
+            queue.async { [self] in
+                session.stopRunning()
+                session.beginConfiguration()
+                for output in session.outputs { session.removeOutput(output) }
+                for input in session.inputs { session.removeInput(input) }
+                session.commitConfiguration()
+                done.resume()
+            }
+        }
+    }
 
     func fileOutput(_ output:AVCaptureFileOutput,didStartRecordingTo fileURL:URL,from connections:[AVCaptureConnection]) {
         let date = Date()
@@ -154,7 +165,9 @@ final class PhoneCapture: ObservableObject {
     @Published private(set) var working = false
     @Published private(set) var recording = false
     @Published private(set) var started:Date?
-    private var unit:PhoneSession?
+    private var slot = PhoneSessionSlot<PhoneSession>()
+    private var unit:PhoneSession? { slot.current }
+    private var releaseTask:Task<Void,Never>?
     private var token = UUID()
     private var stopping = false
     private var idle:Bool?
@@ -176,6 +189,8 @@ final class PhoneCapture: ObservableObject {
 
     func prepare(fps:Int?, mode:Mode) async throws {
         let previewOnly = mode == .preview
+        await releaseTask?.value
+        try Task.checkCancellation()
         guard !locked, preview == nil, unit == nil else { throw CameraFailure("请先关闭取景预览或等待本机录像保存") }
         let id = UUID()
         token = id
@@ -190,6 +205,7 @@ final class PhoneCapture: ObservableObject {
             if p.mic && !previewOnly {
                 guard await AVCaptureDevice.requestAccess(for:.audio) else { throw CameraFailure("请允许麦克风权限或关闭本机录音") }
             }
+            try Task.checkCancellation()
             guard token == id, UIApplication.shared.applicationState == .active else { throw CameraFailure("请保持途影在前台") }
             if !previewOnly {
                 let folder = try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
@@ -198,7 +214,7 @@ final class PhoneCapture: ObservableObject {
                 file = folder.appendingPathComponent("iPhone_\(Int(Date().timeIntervalSince1970))_\(id.uuidString.prefix(6)).mov")
             }
             let camera = try PhoneSession(p)
-            unit = camera
+            guard slot.open(camera) else { throw CameraFailure("摄像头仍在关闭") }
             camera.began = { [weak self] date in
                 Task { @MainActor in
                     guard let self, self.token == id else { return }
@@ -215,8 +231,8 @@ final class PhoneCapture: ObservableObject {
                 }
             }
             try await camera.prepare(p,fps:p.rate(fps),preview:previewOnly)
+            try Task.checkCancellation()
             guard token == id, UIApplication.shared.applicationState == .active, profile == p, mode != .linked || enabled else {
-                camera.close()
                 throw CameraFailure("本机状态已变化，请重试")
             }
             working = false
@@ -263,6 +279,7 @@ final class PhoneCapture: ObservableObject {
         if previewing { reset("预览已关闭") }
     }
     func stop() {
+        guard !slot.closing else { return }
         if previewing { closePreview(); return }
         if link.pending || (working && idle == nil) { reset("已取消本机开录"); return }
         guard idle != nil, !stopping else { return }
@@ -286,20 +303,34 @@ final class PhoneCapture: ObservableObject {
         }
     }
     private func reset(_ result:String) {
+        guard !slot.closing else { return }
         token = UUID()
         link.cancel()
         targetSlots.removeAll()
         preview = nil
         previewing = false
-        unit?.close()
-        unit = nil
         file = nil
         if let idle { UIApplication.shared.isIdleTimerDisabled = idle }
         idle = nil
         stopping = false
         recording = false
-        working = false
         started = nil
+        if let camera = slot.beginClose() {
+            working = true
+            status = "正在释放摄像头"
+            releaseTask = Task { [weak self] in
+                await camera.close()
+                guard let self, self.slot.finishClose(camera) else { return }
+                self.releaseTask = nil
+                self.finishReset(result)
+            }
+        } else {
+            finishReset(result)
+        }
+    }
+
+    private func finishReset(_ result:String) {
+        working = false
         status = result
         endBackground()
     }
