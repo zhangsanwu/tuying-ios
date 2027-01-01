@@ -53,6 +53,7 @@ private func stamp(_ date:Date) -> String {
 }
 
 struct HistoryPage: View {
+    @EnvironmentObject private var tray:ActionTray
     @EnvironmentObject private var r:Recorder
     @AppStorage(SyncAddress.key) private var server = SyncAddress.defaultValue
     @State private var searching = false
@@ -111,13 +112,19 @@ struct HistoryPage: View {
                         ContentUnavailableView(r.history.isEmpty ? "还没有行程" : "没有匹配的行程",systemImage:"map")
                     }
                     ForEach(items) { item in
-                        Button { r.detailID = item.id } label: { card(item) }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button("查看详情") { r.detailID = item.id }
-                                Button("导出 GPX") { r.export(item) }.disabled(item.meters < 0.02)
-                                Button("删除本机行程",role:.destructive) { removing = item }
-                            }
+                        card(item)
+                            .contentShape(Rectangle())
+                            .gesture(LongPressGesture(minimumDuration:0.45).exclusively(before:TapGesture())
+                                .onEnded { action in
+                                    switch action {
+                                    case .first: showTripActions(item)
+                                    case .second: r.detailID = item.id
+                                    }
+                                })
+                            .accessibilityElement(children:.combine)
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { r.detailID = item.id }
+                            .accessibilityAction(named:"更多操作") { showTripActions(item) }
                     }
                 }.padding(.horizontal,17).padding(.vertical,12)
             }
@@ -135,6 +142,16 @@ struct HistoryPage: View {
                 Button("删除",role:.destructive) { r.remove(item) }
             }
         }
+    }
+
+    private func showTripActions(_ item:Summary) {
+        focused = false
+        var actions = [TrayItem("map","查看详情") { r.detailID = item.id }]
+        if item.meters >= 0.02 {
+            actions.append(TrayItem("square.and.arrow.up","导出 GPX") { r.export(item) })
+        }
+        actions.append(TrayItem("trash","删除本机行程",danger:true) { removing = item })
+        tray.show(r.name(item),actions)
     }
 
     private var overview:some View {
@@ -368,6 +385,7 @@ struct TransferPage:View {
                             }.font(.footnote).foregroundStyle(r.lastUploadFailed ? Color.orange : .lime)
                         }
                     }
+                    RecordingSyncEntry(phone:r.phone)
                     hero
                     VStack(spacing:14) {
                         Toggle(isOn:Binding(get:{automatic},set:{ on in
@@ -387,7 +405,7 @@ struct TransferPage:View {
                         Text(r.syncMessage).font(.footnote).foregroundStyle(r.lastUploadFailed ? Color.orange : Color.secondary)
                     }
                     HStack {
-                        Text("同步记录").font(.headline)
+                        Text("行程同步记录").font(.headline)
                         Spacer()
                         Button("选择行程 ›") { pick() }.font(.subheadline)
                     }

@@ -70,32 +70,37 @@ private struct FullScreenFinder:View {
             VStack {
                 HStack {
                     Button { dismiss() } label: {
-                        Image(systemName:"chevron.down").frame(width:46,height:46)
+                        Image(systemName:"chevron.down").font(.body.bold()).frame(width:44,height:44)
+                            .background(.black.opacity(0.56),in:Circle())
                     }.accessibilityLabel(phone.recording ? "收起取景，继续录像" : "关闭预览")
                     Spacer()
-                    if let started = phone.started {
-                        HStack {
+                    HStack(spacing:7) {
+                        if let started = phone.started {
                             Circle().fill(.red).frame(width:9,height:9)
                             Text(started,style:.timer).monospacedDigit().fixedSize()
+                        } else {
+                            Text(phone.profile.resolution + "  ·  " + String(phone.profile.rate(fps)) + " fps")
                         }
-                    } else {
-                        Text(phone.profile.resolution + " · " + String(phone.profile.rate(fps)) + " fps")
-                    }
+                    }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                        .padding(.horizontal,14).padding(.vertical,7)
+                        .background(.black.opacity(0.56),in:Capsule())
                     Spacer()
                     Button { grid.toggle() } label: {
-                        Image(systemName:"grid").frame(width:46,height:46)
+                        Image(systemName:"grid").frame(width:44,height:44)
+                            .background(.black.opacity(0.56),in:Circle())
                             .foregroundStyle(grid ? Color.lime : .white)
                     }.accessibilityLabel(grid ? "关闭网格" : "显示网格")
                 }.font(.headline).padding(.horizontal,12)
                 Spacer()
-                HStack(spacing:18) {
+                HStack(spacing:12) {
                     Text(phone.profile.lens)
+                    Rectangle().fill(.white.opacity(0.35)).frame(width:1,height:16)
                     Button { fill.toggle() } label: {
                         Label(fill ? "铺满" : "完整",systemImage:fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                             .frame(minHeight:44)
                     }.accessibilityLabel(fill ? "切回完整画面" : "铺满屏幕，仅裁切预览")
-                }.font(.subheadline.bold()).padding(.horizontal,16)
-                    .background(.black.opacity(0.56),in:Capsule())
+                }.font(.subheadline.weight(.medium)).padding(.horizontal,16)
+                    .background(.black.opacity(0.62),in:Capsule())
                 Button {
                     if phone.recording { phone.stop() }
                     else if phone.preview != nil { startSolo = true }
@@ -109,7 +114,7 @@ private struct FullScreenFinder:View {
                                 Circle().fill(.red).frame(width:58,height:58)
                             }
                         }
-                        Text(phone.recording ? "停本机" : "仅录本机").font(.caption.bold())
+                        Text(phone.recording ? "停止本机录像" : "仅录本机").font(.caption.bold()).shadow(radius:3)
                     }
                 }
                 .disabled(phone.working || session == nil || (startSolo && !phone.recording))
@@ -117,6 +122,7 @@ private struct FullScreenFinder:View {
             }
             .background(LinearGradient(colors:[.black.opacity(0.65),.clear,.clear,.black.opacity(0.65)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
         }
+        .buttonStyle(.plain).tint(.white)
         .foregroundStyle(.white).preferredColorScheme(.dark).interactiveDismissDisabled()
         .task(id:startSolo) {
             if startSolo {
@@ -219,7 +225,7 @@ struct PhoneSettings:View {
                     advanced
                 }.disabled(locked)
                 Section {
-                    Text("视频和 UTC 时间文件保存在「文件 → 我的 iPhone → 途影轨迹 → 本机录像」。请在卸载前备份。行程同步不包含视频。")
+                    Text("视频和 UTC 时间文件保存在「文件 → 我的 iPhone → 途影轨迹 → 本机录像」。请在卸载前备份。可在「同步 → 本机录像」手动上传，行程同步不包含视频。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }.tint(.lime).navigationTitle("iPhone 车外机位").navigationBarTitleDisplayMode(.inline)
