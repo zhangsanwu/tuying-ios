@@ -36,6 +36,13 @@ private struct FullScreenFinder:View {
     @State private var startSolo = false
 
     private var session:AVCaptureSession? { phone.preview ?? phone.recordingPreview }
+    private var recordingFormat: String {
+        let profile = phone.profile
+        let rate = profile.rate(fps)
+        let badge = profile.hdr ? "  HDR" : ""
+        return "\(profile.resolution)  ·  \(rate) fps\(badge)"
+    }
+
     var body:some View {
         GeometryReader { geo in
             let layout = PhoneFinderLayout(safeSize:geo.size, top:geo.safeAreaInsets.top,
@@ -103,7 +110,7 @@ private struct FullScreenFinder:View {
                         Circle().fill(.red).frame(width:9,height:9)
                         Text(started,style:.timer).monospacedDigit().fixedSize()
                     } else {
-                        Text(phone.profile.resolution + "  ·  " + String(phone.profile.rate(fps)) + " fps" + (phone.profile.hdr ? "  HDR" : ""))
+                        Text(recordingFormat)
                             .lineLimit(1).minimumScaleFactor(0.75)
                     }
                 }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.8)
