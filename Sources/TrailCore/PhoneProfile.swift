@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 // Keep ownership until the camera queue has actually finished stopRunning().
 struct PhoneSessionSlot<Camera: AnyObject> {
@@ -32,12 +35,13 @@ struct PhoneFinderLayout {
     let toolbarInset: CGFloat
 
     init(safeSize: CGSize, top: CGFloat, bottom: CGFloat, fill: Bool) {
-        let height = safeSize.height + top + bottom
-        let w = fill ? safeSize.width : min(safeSize.width, height * 9 / 16)
-        let h = fill ? height : w * 16 / 9
-        preview = CGRect(x: (safeSize.width - w) / 2, y: (height - h) / 2 - top,
-                         width: w, height: h)
-        toolbarInset = fill ? 0 : max(0, preview.minY) + 12
+        let height: CGFloat = safeSize.height + top + bottom
+        let w: CGFloat = fill ? safeSize.width : min(safeSize.width, height * 9 / 16)
+        let h: CGFloat = fill ? height : w * 16 / 9
+        let x: CGFloat = (safeSize.width - w) / 2
+        let y: CGFloat = (height - h) / 2 - top
+        preview = CGRect(x: x, y: y, width: w, height: h)
+        toolbarInset = fill ? 0 : max(0, y) + 12
     }
 }
 
