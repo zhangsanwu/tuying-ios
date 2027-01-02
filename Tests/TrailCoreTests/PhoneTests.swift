@@ -28,6 +28,29 @@ final class PhoneTests:XCTestCase {
         XCTAssertEqual(filled.toolbarInset,0)
     }
 
+    func testLandscapeFinderFitFillAndLeftRightInsets() {
+        for (width,height,left,right,bottom) in [(852,393,59,59,21),(667,375,0,0,0),
+                                                 (932,430,62,62,21),(812,375,44,0,21),(812,375,0,44,21)] {
+            let safe = CGSize(width:CGFloat(width-left-right),height:CGFloat(height-bottom))
+            for fill in [true,false] {
+                let layout = PhoneFinderLayout(safeSize:safe,top:0,bottom:CGFloat(bottom),fill:fill,
+                                               leading:CGFloat(left),trailing:CGFloat(right))
+                XCTAssertTrue(layout.landscape)
+                let rect = layout.preview.offsetBy(dx:CGFloat(left),dy:0)
+                XCTAssertEqual(rect.midX,CGFloat(width)/2,accuracy:0.001)
+                XCTAssertEqual(rect.midY,CGFloat(height)/2,accuracy:0.001)
+                if fill {
+                    XCTAssertEqual(rect,CGRect(x:0,y:0,width:CGFloat(width),height:CGFloat(height)))
+                } else {
+                    XCTAssertEqual(rect.width/rect.height,16.0/9,accuracy:0.001)
+                    XCTAssertLessThanOrEqual(rect.width,CGFloat(width)+0.001)
+                    XCTAssertLessThanOrEqual(rect.height,CGFloat(height)+0.001)
+                    XCTAssertTrue(abs(rect.width-CGFloat(width)) < 0.001 || abs(rect.height-CGFloat(height)) < 0.001)
+                }
+            }
+        }
+    }
+
     func testClosingCameraMustReleaseBeforeNextOpen() {
         var slot = PhoneSessionSlot<NSObject>()
         for _ in 0..<20 {

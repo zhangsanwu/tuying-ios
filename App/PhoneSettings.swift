@@ -4,6 +4,30 @@ import SwiftUI
 private final class Viewfinder:UIView {
     override class var layerClass:AnyClass { AVCaptureVideoPreviewLayer.self }
     var video:AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateRotation()
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateRotation()
+    }
+
+    // Only rotate the preview connection. The movie output stays locked at capture start.
+    func updateRotation() {
+        guard let scene = window?.windowScene, let connection = video.connection else { return }
+        let degrees:CGFloat
+        switch scene.interfaceOrientation {
+        case .landscapeRight: degrees = 0
+        case .landscapeLeft: degrees = 180
+        case .portrait: degrees = 90
+        default: return
+        }
+        if connection.videoRotationAngle != degrees && connection.isVideoRotationAngleSupported(degrees) {
+            connection.videoRotationAngle = degrees
+        }
+    }
 }
 private struct CameraPreview:UIViewRepresentable {
     let session:AVCaptureSession
@@ -13,10 +37,10 @@ private struct CameraPreview:UIViewRepresentable {
     }
     func updateUIView(_ view:Viewfinder,context:Context) {
         view.video.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        defer { view.updateRotation() }
         guard view.video.session !== session else { return }
         view.video.session = session
         if let c = view.video.connection {
-            if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }
             if c.isVideoMirroringSupported {
                 c.automaticallyAdjustsVideoMirroring = false
                 c.isVideoMirrored = false
@@ -26,13 +50,14 @@ private struct CameraPreview:UIViewRepresentable {
     static func dismantleUIView(_ view:Viewfinder,coordinator:Void) { view.video.session = nil }
 }
 
-private struct FullScreenFinder:View {
+struct FullScreenFinder:View {
+    @EnvironmentObject private var recorder:Recorder
     @ObservedObject var phone:PhoneCapture
     let fps:Int?
     let startWithPreview:Bool
     @Environment(\.dismiss) private var dismiss
-    @State private var fill = false
-    @State private var grid = false
+    @AppStorage("finderFill") private var fill = false
+    @AppStorage("finderGrid") private var grid = false
     @State private var startSolo = false
 
     private var session:AVCaptureSession? { phone.preview ?? phone.recordingPreview }
@@ -46,7 +71,8 @@ private struct FullScreenFinder:View {
     var body:some View {
         GeometryReader { geo in
             let layout = PhoneFinderLayout(safeSize:geo.size, top:geo.safeAreaInsets.top,
-                                           bottom:geo.safeAreaInsets.bottom, fill:fill)
+                                           bottom:geo.safeAreaInsets.bottom, fill:fill,
+                                           leading:geo.safeAreaInsets.leading,trailing:geo.safeAreaInsets.trailing)
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let session {
@@ -75,9 +101,13 @@ private struct FullScreenFinder:View {
                         Text(phone.status).multilineTextAlignment(.center)
                     }.padding()
                 }
-                controls
-                    .padding(.top,layout.toolbarInset)
-                    .background(LinearGradient(colors:[.black.opacity(0.65),.clear,.clear,.black.opacity(0.65)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
+                if layout.landscape {
+                    horizontalControls
+                } else {
+                    controls
+                        .padding(.top,layout.toolbarInset)
+                        .background(LinearGradient(colors:[.black.opacity(0.65),.clear,.clear,.black.opacity(0.65)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
+                }
             }
             .frame(width:geo.size.width,height:geo.size.height)
         }
@@ -95,6 +125,75 @@ private struct FullScreenFinder:View {
             if was && !now { dismiss() }
         }
         .onDisappear { phone.closePreview() }
+    }
+
+    private var shutter:some View {
+        Button {
+            if phone.recording { phone.stop() }
+            else if phone.preview != nil { startSolo = true }
+        } label: {
+            VStack(spacing:6) {
+                ZStack {
+                    Circle().stroke(.white,lineWidth:4).frame(width:70,height:70)
+                    if phone.recording {
+                        RoundedRectangle(cornerRadius:5).fill(.red).frame(width:30,height:30)
+                    } else {
+                        Circle().fill(.red).frame(width:58,height:58)
+                    }
+                }
+                Text(phone.recording ? "停止本机录像" : "仅录本机").font(.caption.bold()).shadow(radius:3)
+            }
+        }
+        .disabled(phone.working || session == nil || (startSolo && !phone.recording))
+    }
+
+    private func tool(_ symbol:String,_ label:String,selected:Bool = false,action:@escaping () -> Void) -> some View {
+        Button(action:action) {
+            Image(systemName:symbol).font(.headline).frame(width:44,height:44)
+                .foregroundStyle(selected ? Color.lime : .white)
+                .background(.black.opacity(0.62),in:Circle())
+        }.accessibilityLabel(label)
+    }
+
+    private var horizontalControls:some View {
+        HStack(alignment:.center,spacing:8) {
+            VStack {
+                tool("chevron.left",phone.recording ? "收起取景，继续录像" : "关闭预览") { dismiss() }
+                Spacer()
+                tool("grid",grid ? "关闭网格" : "显示网格",selected:grid) { grid.toggle() }
+                Spacer()
+                tool(fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                     fill ? "切回完整画面" : "铺满屏幕，仅裁切预览") { fill.toggle() }
+            }
+            Spacer()
+            VStack {
+                Text(recordingFormat).font(.caption.bold()).padding(.horizontal,12).frame(height:44)
+                    .background(.black.opacity(0.62),in:Capsule())
+                Spacer()
+                shutter
+                Spacer()
+                Button { recorder.mark() } label:{
+                    Label(String(recorder.trip?.markers.count ?? 0),systemImage:"flag")
+                        .foregroundStyle(Color.lime).frame(minWidth:68,minHeight:44)
+                        .background(.black.opacity(0.62),in:Capsule())
+                }.disabled(!recorder.active || recorder.latest == nil).accessibilityLabel("标记此刻")
+            }
+        }
+        .overlay {
+            VStack {
+                HStack(spacing:6) {
+                    if let started = phone.started {
+                        Circle().fill(.red).frame(width:9,height:9)
+                        Text(phone.linkedRecording ? "联录中" : "本机录像")
+                        Text(started,style:.timer).monospacedDigit().fixedSize()
+                    } else { Text("手机取景") }
+                }.padding(.horizontal,14).frame(height:38).background(.black.opacity(0.62),in:Capsule())
+                Spacer()
+                Text(phone.profile.lens + (fill ? " · 铺满" : " · 完整"))
+                    .padding(.horizontal,14).frame(height:38).background(.black.opacity(0.62),in:Capsule())
+            }.font(.subheadline.bold()).allowsHitTesting(false)
+        }
+        .padding(.horizontal,14).padding(.vertical,12)
     }
 
     private var controls:some View {
@@ -133,23 +232,7 @@ private struct FullScreenFinder:View {
                 }.accessibilityLabel(fill ? "切回完整画面" : "铺满屏幕，仅裁切预览")
             }.font(.subheadline.weight(.medium)).padding(.horizontal,16)
                 .background(.black.opacity(0.62),in:Capsule())
-            Button {
-                if phone.recording { phone.stop() }
-                else if phone.preview != nil { startSolo = true }
-            } label: {
-                VStack(spacing:6) {
-                    ZStack {
-                        Circle().stroke(.white,lineWidth:4).frame(width:70,height:70)
-                        if phone.recording {
-                            RoundedRectangle(cornerRadius:5).fill(.red).frame(width:30,height:30)
-                        } else {
-                            Circle().fill(.red).frame(width:58,height:58)
-                        }
-                    }
-                    Text(phone.recording ? "停止本机录像" : "仅录本机").font(.caption.bold()).shadow(radius:3)
-                }
-            }
-            .disabled(phone.working || session == nil || (startSolo && !phone.recording))
+            shutter
             .padding(.top,6).padding(.bottom,12)
         }
     }

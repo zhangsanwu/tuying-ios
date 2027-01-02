@@ -918,6 +918,7 @@ struct DevicePanel: View {
 
 /// The group panel keeps existing single-camera settings in a per-slot sheet.
 struct CameraPanel: View {
+    @Environment(\.verticalSizeClass) private var vertical
     @ObservedObject var camera: CameraLink
     @EnvironmentObject private var recorder: Recorder
     @Environment(\.dismiss) private var dismiss
@@ -959,9 +960,11 @@ struct CameraPanel: View {
                             Text("长按记录页快门可单独控制")
                         }.font(.footnote).foregroundStyle(.secondary)
                         PhoneRow(phone:recorder.phone,settings:$phoneSheet)
-                        ForEach(recorder.cameras, id:\.slot) { link in
-                            CameraRow(link:link, now:tick.date, open:{ selected = link.slot },
-                                      shutter:{ perform($0, link:link) })
+                        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:vertical == .compact ? 2 : 1),spacing:10) {
+                            ForEach(recorder.cameras, id:\.slot) { link in
+                                CameraRow(link:link, now:tick.date, open:{ selected = link.slot },
+                                          shutter:{ perform($0, link:link) })
+                            }
                         }
                         Text("外接机位支持 Action 5 Pro。各机位分别确认录像，共用一条手机轨迹。断连的相机可能仍在录像，请检查机身。")
                             .font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
@@ -983,7 +986,7 @@ struct CameraPanel: View {
                 }.buttonStyle(ActionStyle(bright:false))
             }.disabled(recorder.busy || recorder.requesting || recorder.boundCameras.isEmpty)
         }
-        .padding(18).background(Color.ink)
+        .padding(vertical == .compact ? 10 : 18).background(Color.ink)
         .presentationDragIndicator(.visible)
         .sheet(item:$selected,onDismiss:{ result = nil }) { slot in
             if let link = recorder.cameras.first(where:{ $0.slot == slot }) {

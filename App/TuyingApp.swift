@@ -15,8 +15,42 @@ func clock(_ seconds: Double) -> String {
 
 func km(_ meters: Double) -> String { String(format: "%.1f", meters / 1000) }
 
+enum ScreenPreference:String,CaseIterable {
+    case automatic = "自动旋转", landscape = "锁定横屏", portrait = "锁定竖屏"
+    static let key = "screenOrientation"
+    var mask:UIInterfaceOrientationMask {
+        switch self {
+        case .automatic: return .allButUpsideDown
+        case .landscape: return .landscape
+        case .portrait: return .portrait
+        }
+    }
+}
+
+@MainActor final class OrientationDelegate:NSObject,UIApplicationDelegate {
+    func application(_ application:UIApplication, supportedInterfaceOrientationsFor window:UIWindow?) -> UIInterfaceOrientationMask {
+        let saved = UserDefaults.standard.string(forKey:ScreenPreference.key) ?? ""
+        return (ScreenPreference(rawValue:saved) ?? .automatic).mask
+    }
+
+    static func update(_ preference:ScreenPreference) {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .first(where:{ $0.activationState == .foregroundActive }) else { return }
+        let root = scene.windows.first(where:{ $0.isKeyWindow })?.rootViewController
+        root?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        root?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations:preference.mask)) { _ in
+            Task { @MainActor in
+                Recorder.shared.message = "暂时无法切换方向，请检查系统方向锁定后重试。"
+            }
+        }
+    }
+}
+
 @main
 struct TuyingApp: App {
+    @UIApplicationDelegateAdaptor(OrientationDelegate.self) private var orientationDelegate
+    @AppStorage(ScreenPreference.key) private var direction:ScreenPreference = .automatic
     @StateObject private var tray = ActionTray()
     @StateObject private var maps = MapSettings()
     @StateObject private var recorder = Recorder.shared
@@ -25,16 +59,8 @@ struct TuyingApp: App {
 
     var body: some Scene {
         WindowGroup {
-            VStack(spacing:0) {
-                TabView(selection: $recorder.tab) {
-                    RecordPage(camera: recorder.camera).toolbar(.hidden,for:.tabBar).tag(0)
-                    HistoryPage().toolbar(.hidden,for:.tabBar).tag(1)
-                    TransferPage().toolbar(.hidden,for:.tabBar).tag(2)
-                    SettingsPage(camera:recorder.camera).toolbar(.hidden,for:.tabBar).tag(3)
-                }
-                .frame(maxWidth:.infinity,maxHeight:.infinity)
-                TrailTabs(selection:$recorder.tab).fixedSize(horizontal:false,vertical:true)
-            }
+            TrailRoot()
+                .onChange(of:direction) { _,next in OrientationDelegate.update(next) }
             .accessibilityHidden(tray.visible)
             .overlay { TrayLayer(tray:tray) }
             .environmentObject(tray)
@@ -72,6 +98,27 @@ struct TuyingApp: App {
             }
             .overlay { if recorder.preparing { ProgressView("正在生成 GPX").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
         }
+    }
+}
+
+private struct TrailRoot:View {
+    @EnvironmentObject private var recorder:Recorder
+    @Environment(\.verticalSizeClass) private var vertical
+    var body:some View {
+        let wide = vertical == .compact
+        VStack(spacing:0) {
+            HStack(spacing:0) {
+                if wide { TrailTabs(selection:$recorder.tab,wide:true) }
+                TabView(selection: $recorder.tab) {
+                    RecordPage(camera: recorder.camera).toolbar(.hidden,for:.tabBar).tag(0)
+                    HistoryPage().toolbar(.hidden,for:.tabBar).tag(1)
+                    TransferPage().toolbar(.hidden,for:.tabBar).tag(2)
+                    SettingsPage(camera:recorder.camera).toolbar(.hidden,for:.tabBar).tag(3)
+                }
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
+            if !wide { TrailTabs(selection:$recorder.tab).fixedSize(horizontal:false,vertical:true) }
+        }.background(Color.ink.ignoresSafeArea())
     }
 }
 
@@ -115,6 +162,9 @@ struct RecordPage: View {
     @StateObject private var preview = PreviewLocation()
     @Environment(\.scenePhase) private var phase
     @State private var showMenu = false
+    @State private var expanded = false
+    @State private var showFinder = false
+    @Environment(\.verticalSizeClass) private var vertical
 
     private var idle:Bool { r.trip == nil && r.justSaved == nil && r.standby == nil && !r.requesting && !r.blocked }
     private func locate() {
@@ -149,33 +199,23 @@ struct RecordPage: View {
 
     var body: some View {
         GeometryReader { geo in
-            let compact = geo.size.height < 664
-            ScrollView {
-                VStack(spacing:0) {
-                    map.frame(height:max(178,geo.size.height - (compact ? 355 : 405)))
-                    if let saved = r.justSaved {
-                        savedView(saved)
-                    } else {
-                        instrumentBar
-                        Divider().padding(.horizontal,18)
-                        if r.blocked {
-                            Button("重试恢复") { r.restore() }.buttonStyle(ActionStyle()).padding()
-                        } else {
-                            TimelineView(.periodic(from:.now,by:1)) { tick in
-                                let plan = r.shutterPlan
-                                let focus = r.cameras.first { $0.slot == plan.focus }
-                                    ?? r.boundCameras.first ?? camera
-                                VStack(spacing:0) {
-                                    CameraHeader(camera:focus,showPanel:$cameraSheet,modeSlot:$modeSlot,showMenu:$showMenu)
-                                    CaptureButtons(camera:focus,plan:plan,now:tick.date,compact:compact,showPanel:$cameraSheet)
-                                }
-                            }
-                        }
+            if vertical == .compact {
+                HStack(spacing:0) {
+                    map
+                    if !expanded {
+                        landscapeDashboard
+                            .frame(width:min(390,max(274,geo.size.width * 0.44)))
                     }
                 }
-            }.scrollBounceBehavior(.basedOnSize)
+            } else {
+                portrait(height:geo.size.height)
+            }
         }
         .background(LinearGradient(colors:[.tile,.ink],startPoint:.top,endPoint:.bottom))
+        .onChange(of:vertical) { _,_ in expanded = false }
+        .fullScreenCover(isPresented:$showFinder) {
+            FullScreenFinder(phone:r.phone,fps:r.liveCamera.reading?.frameRate,startWithPreview:!r.phone.recording)
+        }
         .onAppear { locate() }
         #if DEBUG && targetEnvironment(simulator)
         .task {
@@ -217,6 +257,50 @@ struct RecordPage: View {
         }
     }
 
+    private func portrait(height:CGFloat) -> some View {
+        let compact = height < 664
+        return ScrollView {
+            VStack(spacing:0) {
+                map.frame(height:max(178,height - (compact ? 355 : 405)))
+                if let saved = r.justSaved {
+                    savedView(saved)
+                } else {
+                    instrumentBar
+                    Divider().padding(.horizontal,18)
+                    if r.blocked {
+                        Button("重试恢复") { r.restore() }.buttonStyle(ActionStyle()).padding()
+                    } else {
+                        TimelineView(.periodic(from:.now,by:1)) { tick in
+                            let plan = r.shutterPlan
+                            let focus = r.cameras.first { $0.slot == plan.focus }
+                                ?? r.boundCameras.first ?? camera
+                            VStack(spacing:0) {
+                                CameraHeader(camera:focus,showPanel:$cameraSheet,modeSlot:$modeSlot,showMenu:$showMenu)
+                                CaptureButtons(camera:focus,plan:plan,now:tick.date,compact:compact,showPanel:$cameraSheet)
+                            }
+                        }
+                    }
+                }
+            }
+        }.scrollBounceBehavior(.basedOnSize)
+    }
+
+    @ViewBuilder private var landscapeDashboard:some View {
+        if let saved = r.justSaved {
+            ScrollView { savedView(saved) }
+        } else if r.blocked {
+            Button("重试恢复") { r.restore() }.buttonStyle(ActionStyle()).padding()
+        } else {
+            TimelineView(.periodic(from:.now,by:1)) { tick in
+                let plan = r.shutterPlan
+                let focus = r.cameras.first { $0.slot == plan.focus } ?? r.boundCameras.first ?? camera
+                LandscapeDashboard(phone:r.phone,focus:focus,plan:plan,now:tick.date,
+                                   fix:r.latest.flatMap { tick.date.timeIntervalSince($0.date) < 10 ? $0 : nil } ?? (idle ? preview.fix : nil),
+                                   label:tripLabel,panel:$cameraSheet,menu:$showMenu,finder:$showFinder,mode:$modeSlot)
+            }
+        }
+    }
+
     private var map: some View {
         TrackMap(paths:r.justSaved?.preview ?? r.trip?.preview(maxPoints:1600) ?? [],
                  marks:r.trip?.markers ?? [],focus:r.latest ?? r.trip?.lastRecorded ?? (idle ? preview.fix : nil),
@@ -224,19 +308,26 @@ struct RecordPage: View {
             .id(r.justSaved?.id)
             .overlay(alignment:.top) {
                 HStack(alignment:.top) {
-                    Button { if r.justSaved == nil { showMenu = true } } label:{
-                        VStack(alignment:.leading,spacing:3) {
-                            HStack(spacing:7) {
-                                Circle().frame(width:9,height:9)
-                                Text(tripLabel).font(.subheadline.bold())
-                            }.foregroundStyle(r.active || r.justSaved != nil ? Color.lime : r.trip == nil ? .white : .orange)
-                            TimelineView(.periodic(from:.now,by:1)) { tick in
-                                Text(clock(r.justSaved?.seconds ?? r.trip?.elapsed(at:tick.date) ?? 0))
-                                    .font(.system(size:31,weight:.bold,design:.rounded)).monospacedDigit()
-                            }
-                        }.padding(.horizontal,13).padding(.vertical,9)
-                            .background(Color.tile.opacity(0.94),in:RoundedRectangle(cornerRadius:21))
-                    }.buttonStyle(.plain).disabled(r.busy || r.requesting)
+                    if vertical == .compact {
+                        Button { expanded.toggle() } label:{
+                            Image(systemName:expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                .frame(width:44,height:44).background(Color.ink.opacity(0.9),in:Circle())
+                        }.accessibilityLabel(expanded ? "收起地图" : "展开地图")
+                    } else {
+                        Button { if r.justSaved == nil { showMenu = true } } label:{
+                            VStack(alignment:.leading,spacing:3) {
+                                HStack(spacing:7) {
+                                    Circle().frame(width:9,height:9)
+                                    Text(tripLabel).font(.subheadline.bold())
+                                }.foregroundStyle(r.active || r.justSaved != nil ? Color.lime : r.trip == nil ? .white : .orange)
+                                TimelineView(.periodic(from:.now,by:1)) { tick in
+                                    Text(clock(r.justSaved?.seconds ?? r.trip?.elapsed(at:tick.date) ?? 0))
+                                        .font(.system(size:31,weight:.bold,design:.rounded)).monospacedDigit()
+                                }
+                            }.padding(.horizontal,13).padding(.vertical,9)
+                                .background(Color.tile.opacity(0.94),in:RoundedRectangle(cornerRadius:21))
+                        }.buttonStyle(.plain).disabled(r.busy || r.requesting)
+                    }
                     Spacer()
                     Button { if idle { preview.refresh(force:true) }; r.recenter += 1 } label: {
                         Image(systemName:"location").frame(width:46,height:46).background(Color.ink.opacity(0.9),in:Circle()).overlay(Circle().stroke(.white.opacity(0.2)))
@@ -408,17 +499,19 @@ private struct TrayLayer: View {
 
 private struct TrailTabs: View {
     @Binding var selection:Int
+    var wide = false
     private let icons = ["location","map","cloud","gearshape"]
     private let names = ["记录","行程","同步","设置"]
     var body:some View {
-        HStack(spacing:0) {
+        let layout = wide ? AnyLayout(VStackLayout(spacing:2)) : AnyLayout(HStackLayout(spacing:0))
+        layout {
             ForEach(names.indices,id:\.self) { index in
                 let active = index == selection
                 Button { selection = index } label:{
                     VStack(spacing:4) {
                         Image(systemName:icons[index]).font(.system(size:20,weight:.medium))
                         Text(names[index]).font(.caption.bold())
-                    }.frame(maxWidth:.infinity,minHeight:56)
+                    }.frame(width:wide ? 48 : nil).frame(maxWidth:wide ? nil : .infinity,minHeight:wide ? 51 : 56)
                         .foregroundStyle(active ? Color.lime : .white)
                         .background(active ? Color.ink : Color.clear,in:Capsule())
                         .contentShape(Rectangle())
@@ -427,7 +520,7 @@ private struct TrailTabs: View {
         }.buttonStyle(.plain).padding(3)
             .background(LinearGradient(colors:[Color(white:0.18),.tile],startPoint:.leading,endPoint:.trailing),in:Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.25)))
-            .padding(.horizontal,11).padding(.vertical,4)
+            .padding(.horizontal,wide ? 6 : 11).padding(.vertical,4)
             .background(Color.ink)
     }
 }

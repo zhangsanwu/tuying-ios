@@ -31,6 +31,7 @@ struct RecordingSyncEntry: View {
 }
 
 private struct RecordingSyncPage: View {
+    @Environment(\.verticalSizeClass) private var vertical
     @ObservedObject var sync: RecordingSync
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -59,18 +60,21 @@ private struct RecordingSyncPage: View {
                     }
                 }.font(.subheadline).foregroundStyle(Color.lime)
             }.padding(.horizontal, 17)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    server
-                    if !sync.online && sync.wifi && !sync.checking {
-                        Text("请检查本地网络权限，点上方服务器设置家庭内网地址。").font(.footnote).foregroundStyle(.orange)
-                    }
-                    if !sync.message.isEmpty { Text(sync.message).font(.footnote).foregroundStyle(.secondary) }
-                    if let batch = sync.job { queue(batch) }
-                    else { library }
-                }.padding(.horizontal, 17).padding(.vertical, 10)
-            }.refreshable { sync.check(); await sync.refresh() }
-            footer
+            if vertical == .compact {
+                HStack(alignment:.top,spacing:0) {
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:12) {
+                            connection
+                            footer
+                        }.padding(.horizontal,12)
+                    }.frame(maxWidth:310)
+                    Divider()
+                    clipList
+                }
+            } else {
+                clipList
+                footer
+            }
         }
         .background(Color.ink.ignoresSafeArea()).buttonStyle(.plain).tint(.lime)
         .task { sync.appear(); await sync.refresh() }
@@ -87,6 +91,24 @@ private struct RecordingSyncPage: View {
         .confirmationDialog("结束本次同步？已上传的录像和本机原片都会保留。", isPresented: $abandon, titleVisibility: .visible) {
             Button("返回录像列表") { sync.leaveBatch() }
         }
+    }
+
+    @ViewBuilder private var connection:some View {
+        server
+        if !sync.online && sync.wifi && !sync.checking {
+            Text("请检查本地网络权限，点上方服务器设置家庭内网地址。").font(.footnote).foregroundStyle(.orange)
+        }
+        if !sync.message.isEmpty { Text(sync.message).font(.footnote).foregroundStyle(.secondary) }
+    }
+
+    private var clipList:some View {
+        ScrollView {
+            LazyVStack(alignment:.leading,spacing:12) {
+                if vertical != .compact { connection }
+                if let batch = sync.job { queue(batch) }
+                else { library }
+            }.padding(.horizontal,17).padding(.vertical,10)
+        }.refreshable { sync.check(); await sync.refresh() }
     }
 
     private var server: some View {

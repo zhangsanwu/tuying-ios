@@ -205,6 +205,7 @@ final class PhoneCapture: ObservableObject {
     private var file:URL?
     private var previewing = false
 
+    var linkedRecording:Bool { recording && link.linked }
     var recordingPreview:AVCaptureSession? { recording ? unit?.session : nil }
     var locked:Bool { working || recording || link.pending }
     var hot:Bool { ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue }

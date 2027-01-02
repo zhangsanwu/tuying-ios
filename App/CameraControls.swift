@@ -66,6 +66,7 @@ struct CaptureButtons: View {
     let now: Date
     let compact: Bool
     @Binding var showPanel: Bool
+    var previewAction:(() -> Void)? = nil
     @EnvironmentObject private var r: Recorder
     @Environment(\.openURL) private var openURL
 
@@ -155,15 +156,9 @@ struct CaptureButtons: View {
 
     var body: some View {
         VStack(spacing:0) {
-            readout(now)
+            if previewAction == nil { readout(now) }
             HStack(alignment:.center,spacing:6) {
-                side(leftLabel,leftIcon,paused ? .lime : .white) {
-                    if r.denied {
-                        if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) }
-                    } else if r.standby != nil { r.cameraUnavailable() }
-                    else if r.active { r.pause() }
-                    else { r.request() }
-                }.disabled(r.requesting || r.busy || (r.filming && r.active))
+                if previewAction != nil { markButton } else { tripButton }
                 if plan.multiple {
                     shutter.contextMenu {
                         ForEach(plan.devices) { device in
@@ -174,11 +169,24 @@ struct CaptureButtons: View {
                 } else {
                     shutter
                 }
-                let count = r.trip?.markers.count ?? 0
-                side(count == 0 ? "标记" : "标记 \(count)","flag",.yellow) { r.mark() }
-                    .disabled(!r.active || r.latest == nil)
-            }.buttonStyle(.plain).padding(.horizontal,12)
+                if let previewAction {
+                    side("手机取景","viewfinder",.white,doAction:previewAction)
+                        .disabled(locked || (r.phone.locked && !r.phone.recording))
+                } else { markButton }
+            }.buttonStyle(.plain).padding(.horizontal,previewAction == nil ? 12 : 0)
         }.padding(.bottom,6)
+    }
+
+    private var markButton:some View {
+        let count = r.trip?.markers.count ?? 0
+        return side(count == 0 ? "标记" : "标记 \(count)","flag",previewAction == nil ? .yellow : .lime) { r.mark() }
+            .disabled(!r.active || r.latest == nil)
+    }
+
+    private var tripButton:some View {
+        side(leftLabel,leftIcon,paused ? .lime : .white) {
+            r.toggleJourney(openURL)
+        }.disabled(r.requesting || r.busy || (r.filming && r.active))
     }
 
     private var leftLabel:String {
@@ -194,12 +202,13 @@ struct CaptureButtons: View {
     }
 
     private func side(_ label:String,_ symbol:String,_ color:Color,doAction:@escaping ()->Void) -> some View {
-        Button(action:doAction) {
-            VStack(spacing:8) {
-                Image(systemName:symbol).font(.system(size:27,weight:.semibold)).foregroundStyle(symbol == "flag" && !r.active ? Color.white : color)
-                    .frame(width:compact ? 64 : 76,height:compact ? 64 : 76)
+        let wide = previewAction != nil
+        return Button(action:doAction) {
+            VStack(spacing:wide ? 4 : 8) {
+                Image(systemName:symbol).font(.system(size:wide ? 21 : 27,weight:.semibold)).foregroundStyle(symbol == "flag" && !r.active ? Color.white : color)
+                    .frame(width:wide ? 44 : compact ? 64 : 76,height:wide ? 44 : compact ? 64 : 76)
                     .background(.white.opacity(0.09),in:Circle()).overlay(Circle().stroke(.white.opacity(0.14)))
-                Text(label).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                Text(label).font(wide ? .caption.bold() : .subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
             }.frame(maxWidth:.infinity)
         }
     }
@@ -214,7 +223,7 @@ struct CaptureButtons: View {
     }
 
     private var shutter:some View {
-        let size: CGFloat = compact ? 96 : 119
+        let size: CGFloat = previewAction != nil ? 58 : compact ? 96 : 119
         let unavailable = plan.action == nil && camera.ready
         let color:Color = locked || needsResume || unavailable ? .gray : filming ? .red : photo ? .white : .lime
         return Button {
@@ -223,19 +232,28 @@ struct CaptureButtons: View {
         } label: {
             VStack(spacing:5) {
                 ZStack {
-                    Circle().strokeBorder(color,lineWidth:6)
-                    Circle().fill(filming ? Color.black : color).padding(11)
-                    if filming { Circle().strokeBorder(color,lineWidth:4).padding(10) }
-                    if unavailable {
-                        Image(systemName:"square.stack.3d.up").font(.title).foregroundStyle(filming ? Color.white : .black)
-                    } else if !camera.ready {
-                        BluetoothMark().stroke(.black,style:StrokeStyle(lineWidth:4,lineCap:.round,lineJoin:.round)).frame(width:23,height:36)
+                    if previewAction != nil {
+                        Circle().strokeBorder(.white,lineWidth:3)
+                        if unavailable || !camera.ready {
+                            Image(systemName:"square.stack.3d.up").font(.title2)
+                        } else if filming {
+                            RoundedRectangle(cornerRadius:5).fill(.red).frame(width:24,height:24)
+                        } else { Circle().fill(photo ? Color.white : Color.red).padding(7) }
                     } else {
-                        Image(systemName:filming ? "stop.fill" : photo ? "camera.fill" : "video.fill")
-                            .font(.system(size:35,weight:.bold)).foregroundStyle(filming ? color : Color.black)
+                        Circle().strokeBorder(color,lineWidth:6)
+                        Circle().fill(filming ? Color.black : color).padding(11)
+                        if filming { Circle().strokeBorder(color,lineWidth:4).padding(10) }
+                        if unavailable {
+                            Image(systemName:"square.stack.3d.up").font(.title).foregroundStyle(filming ? Color.white : .black)
+                        } else if !camera.ready {
+                            BluetoothMark().stroke(.black,style:StrokeStyle(lineWidth:4,lineCap:.round,lineJoin:.round)).frame(width:23,height:36)
+                        } else {
+                            Image(systemName:filming ? "stop.fill" : photo ? "camera.fill" : "video.fill")
+                                .font(.system(size:35,weight:.bold)).foregroundStyle(filming ? color : Color.black)
+                        }
                     }
                 }.frame(width:size,height:size)
-                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                Text(title).font(previewAction == nil ? .headline : .caption.bold()).lineLimit(1).minimumScaleFactor(0.75)
             }
         }.disabled(locked || needsResume)
     }
@@ -404,5 +422,113 @@ struct CameraBadge:View {
                 .overlay(RoundedRectangle(cornerRadius:7).stroke(.white.opacity(0.16)))
                 .shadow(radius:3)
         }.accessibilityHidden(true)
+    }
+}
+
+struct LandscapeDashboard:View {
+    @EnvironmentObject private var r:Recorder
+    @ObservedObject var phone:PhoneCapture
+    @ObservedObject var focus:CameraLink
+    let plan:ShutterPlan
+    let now:Date
+    let fix:Fix?
+    let label:String
+    @Binding var panel:Bool
+    @Binding var menu:Bool
+    @Binding var finder:Bool
+    @Binding var mode:CameraSlot?
+    @Environment(\.openURL) private var openURL
+
+    private var tripAction:String {
+        if r.denied { return "定位设置" }
+        if r.standby != nil { return "退出待命" }
+        return r.active ? "暂停行程" : r.trip == nil ? "仅记行程" : "恢复行程"
+    }
+
+    var body:some View {
+        VStack(spacing:4) {
+            HStack(spacing:7) {
+                Circle().fill(r.filming ? Color.red : r.active ? .lime : .gray).frame(width:8,height:8)
+                Text(r.filming && r.active ? "录制中" : label).font(.caption.bold())
+                Text(clock(r.trip?.elapsed(at:now) ?? 0)).font(.headline.monospacedDigit())
+                Spacer(minLength:0)
+                Button { menu = true } label:{
+                    Image(systemName:"ellipsis").frame(width:44,height:44).contentShape(Rectangle())
+                }.accessibilityLabel("行程操作").disabled(r.busy || r.requesting)
+            }
+            HStack(alignment:.center,spacing:7) {
+                Text(fix?.speed.map { String(format:"%.0f",$0*3.6) } ?? "—")
+                    .font(.system(size:48,weight:.bold,design:.rounded)).monospacedDigit()
+                Text("km/h").font(.caption.bold()).foregroundStyle(Color.lime)
+                Spacer(minLength:0)
+                Divider().frame(height:34)
+                VStack(alignment:.trailing,spacing:4) {
+                    Text("里程  " + km(r.trip?.meters ?? 0) + " km")
+                    Text("海拔  " + (fix?.altitude.map { String(format:"%.0f",$0) } ?? "—") + " m")
+                }.font(.subheadline.monospacedDigit())
+            }.frame(height:50)
+            Divider()
+            HStack {
+                Button { panel = true } label:{
+                    Label("机位管理",systemImage:"square.stack.3d.up").frame(minHeight:36)
+                }
+                Spacer()
+                if !r.filming || !r.active {
+                    Button(tripAction) {
+                        r.toggleJourney(openURL)
+                    }.disabled(r.requesting || r.busy).frame(minHeight:36)
+                } else if r.uncertain {
+                    Text("检查机身状态").foregroundStyle(.orange)
+                }
+            }.foregroundStyle(Color.lime).font(.subheadline.bold())
+            ScrollView {
+                VStack(spacing:0) {
+                    ForEach(r.boundCameras,id:\.slot) { link in
+                        cameraRow(link)
+                    }
+                    Button { panel = true } label:{
+                        HStack {
+                            Image(systemName:"iphone")
+                            Text("iPhone")
+                            Spacer()
+                            Text(phone.recording || phone.working ? phone.status : phone.enabled ? "跟随联录" : "未加入联录")
+                                .foregroundStyle(phone.recording ? Color.red : .secondary)
+                        }.frame(minHeight:32).contentShape(Rectangle())
+                    }
+                }.font(.subheadline)
+            }.scrollBounceBehavior(.basedOnSize)
+            Divider()
+            CaptureButtons(camera:focus,plan:plan,now:now,compact:true,showPanel:$panel,previewAction:{finder = true})
+        }.lineLimit(1).minimumScaleFactor(0.72).buttonStyle(.plain)
+            .padding(.horizontal,14).background(Color.ink)
+    }
+
+    private func cameraRow(_ link:CameraLink) -> some View {
+        Button {
+            if link.fresh && link.canSwitch && !r.busy { mode = link.slot }
+            else { panel = true }
+        } label:{
+            HStack(spacing:6) {
+                Circle().fill(!link.fresh ? Color.orange : link.recording ? .red : .lime).frame(width:7,height:7)
+                Text(link.title).truncationMode(.tail)
+                Spacer(minLength:0)
+                Text(!link.fresh ? "待确认" : link.recording ? "录像中" : link.reading?.modeLabel ?? "就绪")
+                    .foregroundStyle(.secondary)
+                if link.fresh, let battery = link.reading?.battery {
+                    Text("\(battery)%").monospacedDigit()
+                }
+            }.frame(minHeight:32).contentShape(Rectangle())
+        }
+    }
+}
+
+private extension Recorder {
+    func toggleJourney(_ openURL:OpenURLAction) {
+        guard !busy, !requesting, !(active && filming) else { return }
+        if denied {
+            if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) }
+        } else if standby != nil { cameraUnavailable() }
+        else if active { pause() }
+        else { request() }
     }
 }
